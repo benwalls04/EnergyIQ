@@ -124,6 +124,20 @@ Gotchas:
 - **Step 4 can't be undone.** To get the original candidates back, rerun `python -m scripts.build_db --replay`.
 - **Rerunning is safe.** It reloads the same events, but they get new `id`s, so don't hard-code event ids anywhere.
 
+## Running the API in Docker
+
+The image holds only `backend/requirements.txt` and `energyiq/` (the API, `ml/` and the replay models). The database isn't in the image, so build it on your machine first (`build_db --replay`, then `generate_emails --resume`). It's mounted in when the container runs. From `backend/`:
+
+```bash
+docker build -t energyiq-backend .
+docker run --rm -p 8000:8000 -v "${PWD}/../data/db:/app/data/db" energyiq-backend
+```
+
+Then open http://127.0.0.1:8000/docs.
+
+- **The container locks the database** just like a local `uvicorn` does. Stop it before rebuilding or attaching the DB in VS Code.
+- **`duckdb` and `scikit-learn` are pinned** in `requirements.txt`. A different DuckDB version can upgrade the database file so other versions can't open it, and the committed models only load reliably with the scikit-learn version they were saved with. Change the pins only on purpose, and everyone has to reinstall when you do.
+
 ## Dashboard
 
 Once everything has been created and the events are cleaned up, you can run the dashboard with:
@@ -216,6 +230,7 @@ backend/
 ├── scripts/
 │   ├── build_db.py         # builds the database (plain or --replay)
 │   └── generate_emails.py  # groups candidates into events with Claude, loads them into the database
+├── Dockerfile              # API image (see "Running the API in Docker")
 └── requirements.txt
 frontend/
 ├── dashboard.py            # launches the dashboard and aggregates data based on selected view
