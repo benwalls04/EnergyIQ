@@ -140,7 +140,7 @@ Then open http://127.0.0.1:8000/docs.
 
 ## Dashboard
 
-Once everything has been created and the events are cleaned up, you can run the dashboard with:
+The dashboard gets all of its data from the API, so build the database and load the events first, then start the API (`uvicorn energyiq.api.main:app`, or the Docker image) and leave it running. In a second terminal:
 
 ```bash
 streamlit run ../frontend/dashboard.py
@@ -149,8 +149,20 @@ This will launch the app in your default browser at `http://localhost:8501`
 
 Notes:
 
-- This currently pulls the usage data from `raw`.
-- It finds `data/` relative to its own location, so it stops working if moved out of `frontend/`.
+- It calls the API at `http://127.0.0.1:8000`. To use another address, set `ENERGYIQ_API_URL` before starting it (PowerShell: `$env:ENERGYIQ_API_URL = "http://host:port"`).
+- If the API isn't running, the page says so instead of showing a chart.
+- API responses are cached until Streamlit restarts. After rebuilding the database, restart the dashboard too, or use **Clear cache** in its menu.
+- Every time and period is UTC, including where years, months and days start.
+- **Exclude Flagged Readings** leaves flagged readings out of the chart and summary figures. Use it when a few meters' glitch readings (around a billion kWh) swamp a combined view. Alerts are still listed.
+- It shows only the replay period, from 2025-09-01 on. Earlier data is the starting training history and is never displayed.
+
+## Tests
+
+The tests call the API against a small database they build in a temp folder, so they don't need your real database. From `backend/`:
+
+```bash
+python -m pytest
+```
 
 ## Database tables
 
@@ -227,6 +239,7 @@ backend/
 │       ├── evaluation.py   # metrics and the -v breakdown
 │       ├── sweep.py        # W&B hyperparameter sweeps (out of date, being reworked)
 │       └── models/replay/  # models saved by --replay
+├── tests/                  # API tests (pytest) against a small temp database
 ├── scripts/
 │   ├── build_db.py         # builds the database (plain or --replay)
 │   └── generate_emails.py  # groups candidates into events with Claude, loads them into the database
@@ -235,9 +248,9 @@ backend/
 frontend/
 ├── dashboard.py            # entry point: page setup and navigation between the four pages
 ├── common.py               # colours, summary figures, alert table and zoom navigation shared by the pages
-├── api_client.py           # calls the API (base URL from ENERGYIQ_API_URL, default http://127.0.0.1:8000)
+├── api_client.py           # calls the API and caches responses (base URL from ENERGYIQ_API_URL, default http://127.0.0.1:8000)
 ├── views/
-│   ├── overview.py         # building overview: aggregates data based on the selected view
+│   ├── overview.py         # building overview: usage, predictions and alerts from the API
 │   ├── anomaly_log.py      # placeholder
 │   ├── model_performance.py  # placeholder
 │   └── replay.py           # placeholder

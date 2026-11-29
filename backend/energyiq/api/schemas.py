@@ -10,10 +10,14 @@ Utility = Annotated[
     BeforeValidator(lambda v: v.upper() if isinstance(v, str) else v),
 ]
 Interval = Literal["15min", "hour", "day", "month"]
+SeriesInterval = Literal["year", "month", "day", "hour"]
+Agg = Literal["sum", "mean", "max", "min"]
 WeatherInterval = Literal["hour", "day", "month"]
 AnomalyStatus = Literal["open", "investigating", "resolved", "false_alarm"]
 Direction = Literal["spike", "drop"]
 AnomalySort = Literal["severity", "time"]
+EventSeverity = Literal["low", "medium", "high"]
+EventSort = Literal["time_asc", "time_desc"]
 
 
 class Health(BaseModel):
@@ -71,6 +75,64 @@ class Predictions(BaseModel):
     sitename: str
     interval: Interval
     points: list[PredictionPoint]
+
+
+class SeriesSummary(BaseModel):
+    total: float | None
+    mean: float | None
+    max: float | None
+    n_hours: int
+
+
+class UsagePoint(BaseModel):
+    time: datetime
+    value: float
+    n_hours: int = Field(description="Hours in the period that have readings")
+
+
+class Usage(BaseModel):
+    interval: SeriesInterval
+    agg: Agg
+    points: list[UsagePoint]
+    summary: SeriesSummary
+
+
+class ComparisonPoint(BaseModel):
+    time: datetime
+    actual: float | None = Field(description="Over the hours that have a prediction only")
+    predicted: float | None
+    coverage: float = Field(description="Share of the period's hours with readings that have a prediction")
+    covered_from: datetime | None = Field(description="First hour in the period that has a prediction")
+    n_hours: int = Field(description="Hours in the period that have readings")
+
+
+class Comparison(BaseModel):
+    interval: SeriesInterval
+    agg: Agg
+    points: list[ComparisonPoint]
+    summary: SeriesSummary = Field(description="Actual usage over the hours that have a prediction")
+
+
+class Event(BaseModel):
+    id: int
+    title: str
+    description: str
+    likely_causes: str
+    severity: str
+    severity_reason: str
+    building_id: int
+    sitename: str
+    utility: str
+    start_time: datetime
+    end_time: datetime
+    meterids: list[int] = Field(description="Meters with readings linked to the event")
+
+
+class EventPage(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[Event]
 
 
 class Anomaly(BaseModel):

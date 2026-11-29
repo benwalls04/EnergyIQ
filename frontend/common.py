@@ -12,30 +12,53 @@ BACKGROUND_COLOR = "#BFC6CB"
 CHART_AREA_COLOR = "#F7F7F7"
 
 
+# Streamlit drops a widget's state on any run where it isn't drawn, such as while another page
+# is open. Writing each value back on every run keeps it.
+WIDGET_DEFAULTS = {
+    "selected_year": "All Years",
+    "selected_month_label": "Monthly Summary",
+    "selected_day": "Daily Summary",
+    "overview_building": "All Buildings",
+    "overview_utility": "All Utilities",
+    "overview_meter": "All Meters",
+    "overview_aggregation": "Average (Hourly)",
+    "overview_exclude_flagged": False,
+    "overview_show_predictions": True,
+    "events_building": "All Buildings",
+    "events_utility": "All Utilities",
+    "events_meter": "All Meters",
+    "events_severity": "All",
+    "events_from": None,
+    "events_to": None,
+}
+
+
 def init_session_state():
+    for key, default in WIDGET_DEFAULTS.items():
+        st.session_state[key] = st.session_state.get(key, default)
+
     if "nav_target_year" not in st.session_state:
         st.session_state.nav_target_year = None
-
-    if "selected_year" not in st.session_state:
-        st.session_state.selected_year = "All Years"
 
     if "nav_target_month" not in st.session_state:
         st.session_state.nav_target_month = None
 
-    if "selected_month_label" not in st.session_state:
-        st.session_state.selected_month_label = "Monthly Summary"
-
     if "nav_target_day" not in st.session_state:
         st.session_state.nav_target_day = None
 
-    if "selected_day" not in st.session_state:
-        st.session_state.selected_day = "Daily Summary"
+    if "events_page" not in st.session_state:
+        st.session_state.events_page = 0
 
     if "last_zoomed_view" not in st.session_state:
         st.session_state.last_zoomed_view = None
 
     if "scroll_to_top" not in st.session_state:
         st.session_state.scroll_to_top = False
+
+
+def keep_valid(key, options):
+    if st.session_state[key] not in options:
+        st.session_state[key] = options[0]
 
 
 def format_short(value):
@@ -47,42 +70,15 @@ def format_short(value):
         return f"{value:.0f}"
 
 
-def display_event_table(visible_events, allow_zoom=True):
-    if visible_events.empty:
+def display_event_table(events, allow_zoom=True):
+    if not events:
         return
-
-    visible_events = visible_events.groupby(
-        ["start_time", "title", "description"], as_index=False
-    ).agg({"meterid": lambda x: ", ".join(sorted(set(x.astype(str))))})
-
-    event_table = (
-        visible_events[["start_time", "title", "description", "meterid"]]
-        .sort_values("start_time")
-        .copy()
-    )
-
-    event_table["start_time"] = (
-        event_table["start_time"]
-        .dt.strftime("%b %d, %Y %H:%M")
-        .str.replace(" 0", " ", regex=False)
-    )
-
-    event_table = event_table.rename(
-        columns={
-            "start_time": "Start Time",
-            "title": "Short Description",
-            "description": "Details",
-            "meterid": "Meter ID",
-        }
-    )
 
     st.subheader("Alerts in Current View")
 
-    event_table["Meter ID"] = event_table["Meter ID"].astype(str)
-
     header_cols = st.columns([2, 2, 4, 1, 1])
 
-    header_cols[0].markdown("**Start Time**")
+    header_cols[0].markdown("**Start Time (UTC)**")
     header_cols[1].markdown("**Alert**")
     header_cols[2].markdown("**Details**")
     header_cols[3].markdown("**Meter**")
@@ -90,25 +86,22 @@ def display_event_table(visible_events, allow_zoom=True):
     if allow_zoom:
         header_cols[4].markdown("**Zoom**")
 
-    for row_num, (_, row) in enumerate(event_table.iterrows()):
+    for event in sorted(events, key=lambda event: event["start_time"]):
+
+        event_date = pd.Timestamp(event["start_time"])
 
         cols = st.columns([2, 2, 4, 1, 1])
 
-        cols[0].write(row["Start Time"])
-        cols[1].write(row["Short Description"])
-        cols[2].write(row["Details"])
-        cols[3].write(row["Meter ID"])
+        cols[0].write(f"{event_date:%b} {event_date.day}, {event_date:%Y %H:%M}")
+        cols[1].write(event["title"])
+        cols[2].write(event["description"])
+        cols[3].write(", ".join(str(meterid) for meterid in event["meterids"]))
 
         if allow_zoom:
 
             with cols[4]:
 
-                if st.button("🔍", key=f"zoom_{row_num}"):
-                    event_date = pd.to_datetime(
-                        visible_events.sort_values("start_time")
-                        .reset_index(drop=True)
-                        .loc[row_num, "start_time"]
-                    )
+                if st.button("🔍", key=f"zoom_{event['id']}"):
 
                     st.session_state.last_zoomed_view = {
                         "selected_year": str(event_date.year),
@@ -124,15 +117,10 @@ def display_event_table(visible_events, allow_zoom=True):
                     st.rerun()
 
 
-def display_kpis(df, usage_col):
-    total_usage = df[usage_col].sum()
-    avg_usage = df[usage_col].mean()
-    max_usage = df[usage_col].max()
-    reading_count = len(df)
-
+def display_kpis(summary):
     kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 
-    kpi1.metric("Total Usage (kWh)", f"{total_usage:,.0f}")
-    kpi2.metric("Average Hourly Usage (kWh)", f"{avg_usage:,.2f}")
-    kpi3.metric("Peak Reading (kWh)", f"{max_usage:,.2f}")
-    kpi4.metric("Readings", f"{reading_count:,}")
+    kpi1.metric("Total Usage (kWh)", f"{summary['total'] or 0:,.0f}")
+    kpi2.metric("Average Hourly Usage (kWh)", f"{summary['mean'] or 0:,.2f}")
+    kpi3.metric("Peak Hour (kWh)", f"{summary['max'] or 0:,.2f}")
+    kpi4.metric("Hours", f"{summary['n_hours']:,}")

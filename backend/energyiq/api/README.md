@@ -26,6 +26,10 @@ Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
 | `GET /api/buildings/{id}` | One building and its meters |
 | `GET /api/buildings/{id}/consumption` | Metered usage per interval (needs `start`, `end`) |
 | `GET /api/buildings/{id}/predictions` | Actual vs. predicted usage (from 2025-09-01 on) |
+| `GET /api/consumption` | Usage per year, month, day or hour for any buildings, utilities and meters, with a summary |
+| `GET /api/predictions` | Actual vs. predicted per period, over the hours that have a prediction, with `coverage` |
+| `GET /api/events` | LLM events, filterable by time range, building, utility, meter and severity, and paged |
+| `GET /api/events/{id}` | One LLM event and its linked meters |
 | `GET /api/anomalies` | Flagged readings, filterable and paged |
 | `GET /api/anomalies/summary` | Anomaly counts by building, utility and status |
 | `GET /api/anomalies/{meter_id}/{reading_time}` | One flagged reading with its bounds |
@@ -35,6 +39,20 @@ Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
 | `GET /api/models/performance` | Accuracy of each model (slow on the first call, then cached) |
 
 `interval=15min` is limited to 93 days and `interval=hour` to 2 years.
+
+### Usage series for charts
+
+`/api/consumption` and `/api/predictions` take `start` and `end`, plus optional `building_id`, `utility` and `meter_id` (leave one out to include all of them), `interval=year|month|day|hour`, `agg=sum|mean|max|min` and `exclude_flagged` (default false). A few meters report glitches of around 1e9 kWh, all flagged, which swamp any combined total unless `exclude_flagged=true`.
+
+- Each meter's readings are **averaged** within an hour, so 15-minute and hourly data are on the same scale. Those hourly values are then **summed** across the selected meters.
+- `agg` combines the hourly totals within each period: `max` with `interval=month` is the busiest hour of each month.
+- Hours with no readings are left out, not filled. `n_hours` says how many hours each point is based on.
+- Periods start at UTC midnight.
+- `/api/predictions` uses the stored `predictedvalue`. Actual and predicted are both taken over only the hours that have a prediction. `coverage` is the share of the period's hours that do, and `covered_from` is the first of them.
+
+The per-building `consumption` and `predictions` endpoints **sum** raw readings in each bucket, so hours with 15-minute data come out about 4× too high. Use the endpoints above for charts.
+
+`/api/events` returns a page (`total`, `limit`, `offset`, `items`) of events that overlap `start`–`end`; either bound can be left out. `meter_id` matches events that any of that meter's readings are linked to, through `meter_readings.event_id`. `severity` is `low`, `medium` or `high`. `sort=time_asc` (default) or `time_desc` orders by start time, then id. Event ids change whenever events are reloaded, so don't store them.
 
 ## Files
 

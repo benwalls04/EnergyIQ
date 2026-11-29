@@ -1,6 +1,4 @@
-duckdb==1.5.5
-matplotlib
-numpy
 pandas
-streamlit
+plotly
 requests
+streamlit
