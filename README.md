@@ -209,6 +209,7 @@ backend/
 │       └── models/replay/  # models saved by --replay
 ├── scripts/
 │   ├── build_db.py         # builds the database (plain or --replay)
+│   ├── Dashboard.py        # launches the dashboard and aggregates data based on selected view
 │   ├── generate_emails.py  # groups candidates into events with Claude, loads them into the database
 │   └── logs/               # event logs from generate_emails (the committed one is loaded with --resume)
 └── requirements.txt
