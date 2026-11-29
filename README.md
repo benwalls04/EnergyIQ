@@ -233,7 +233,14 @@ backend/
 ├── Dockerfile              # API image (see "Running the API in Docker")
 └── requirements.txt
 frontend/
-├── dashboard.py            # launches the dashboard and aggregates data based on selected view
+├── dashboard.py            # entry point: page setup and navigation between the four pages
+├── common.py               # colours, summary figures, alert table and zoom navigation shared by the pages
+├── api_client.py           # calls the API (base URL from ENERGYIQ_API_URL, default http://127.0.0.1:8000)
+├── views/
+│   ├── overview.py         # building overview: aggregates data based on the selected view
+│   ├── anomaly_log.py      # placeholder
+│   ├── model_performance.py  # placeholder
+│   └── replay.py           # placeholder
 └── requirements.txt
 data/
 ├── raw/                    # source CSVs: one folder per 6-month segment + weather_data/

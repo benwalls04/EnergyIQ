@@ -32,3 +32,4 @@ docs/
 
 .claude/
 .agents/
+.playwright-mcp/
