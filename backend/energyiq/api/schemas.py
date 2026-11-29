@@ -268,6 +268,7 @@ class ReplayDay(BaseModel):
 
 class FlaggedReading(BaseModel):
     meterid: int
+    building_id: int
     sitename: str
     utility: str
     time: datetime

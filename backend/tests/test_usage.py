@@ -136,7 +136,7 @@ def test_flagged_readings_in_a_point_come_with_bounds_and_event(client):
     body = flagged_readings(client, building_id=STADIUM, start="2025-09-01T00:00:00", end="2025-09-02T00:00:00")
     assert body["total"] == 1
     assert body["items"] == [{
-        "meterid": STADIUM_HEAT, "sitename": "Ohio Stadium", "utility": "HEAT", "time": "2025-09-01T00:00:00",
+        "meterid": STADIUM_HEAT, "building_id": STADIUM, "sitename": "Ohio Stadium", "utility": "HEAT", "time": "2025-09-01T00:00:00",
         "actual": 5, "predicted": 4, "lower": None, "upper": None, "severity": None,
         "event_id": 2, "event_title": "Heat drop", "event_severity": "low",
     }]
@@ -145,3 +145,36 @@ def test_flagged_readings_in_a_point_come_with_bounds_and_event(client):
 def test_flagged_readings_follow_the_selection_and_period(client):
     assert flagged_readings(client, utility="ELECTRICITY")["total"] == 0
     assert flagged_readings(client, building_id=STADIUM, start="2025-09-01T01:00:00", end="2025-09-02T00:00:00")["total"] == 0
+
+
+def all_flagged(client, **params):
+    response = client.get("/api/flagged-readings", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_flagged_readings_need_no_time_range(client):
+    body = all_flagged(client)
+    assert body["total"] == 2
+    assert [item["time"] for item in body["items"]] == ["2025-09-01T00:00:00", "2025-10-02T00:00:00"]
+
+
+def test_flagged_readings_can_be_listed_newest_first(client):
+    items = all_flagged(client, sort="time_desc")["items"]
+    assert [item["time"] for item in items] == ["2025-10-02T00:00:00", "2025-09-01T00:00:00"]
+
+
+@pytest.mark.parametrize("params, expected", [
+    ({"event_id": 2}, 2),
+    ({"event_id": 1}, 0),
+    ({"severity": "low"}, 2),
+    ({"severity": "high"}, 0),
+    ({"event_id": 2, "start": "2025-10-01T00:00:00"}, 1),
+])
+def test_flagged_readings_filter_by_event_and_its_severity(client, params, expected):
+    assert all_flagged(client, **params)["total"] == expected
+
+
+def test_flagged_readings_reject_an_empty_range(client):
+    response = client.get("/api/flagged-readings", params={"start": "2025-09-02T00:00:00", "end": "2025-09-01T00:00:00"})
+    assert response.status_code == 422

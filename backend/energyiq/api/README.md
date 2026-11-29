@@ -28,7 +28,7 @@ Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
 | `GET /api/buildings/{id}/predictions` | Actual vs. predicted usage (from 2025-09-01 on) |
 | `GET /api/consumption` | Usage per year, month, day or hour for any buildings, utilities and meters, with a summary |
 | `GET /api/predictions` | Actual vs. predicted per period, over the hours that have a prediction, with `coverage` |
-| `GET /api/flagged-readings` | The flagged readings in one chart point, with bounds and their event, paged |
+| `GET /api/flagged-readings` | Flagged readings with bounds and their event, filterable and paged |
 | `GET /api/events` | LLM events, filterable by time range, building, utility, meter and severity, and paged |
 | `GET /api/events/{id}` | One LLM event and its linked meters |
 | `GET /api/anomalies` | Flagged readings, filterable and paged |
@@ -54,7 +54,7 @@ Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
 - `/api/predictions` uses the stored `predictedvalue`. Actual and predicted are both taken over only the hours that have a prediction. `coverage` is the share of the period's hours that do, and `covered_from` is the first of them.
 - With `meter_id` set, `/api/predictions` points also have `lower` and `upper`: the values a reading has to leave to be flagged (its prediction plus its group's median residual, minus `lower_bound` or plus `upper_bound`). Each reading uses the thresholds in effect when it was flagged (an `ASOF` join on `train_end`). They are averaged within the hour and combined by `agg` like `predicted`, and are null for a period with a predicted hour that has no thresholds. Without `meter_id` they are left out, since bounds can't be added across meters.
 
-`/api/flagged-readings` takes the same filters as `/api/consumption` (`start` and `end` set to one point's period) plus `limit` (up to 500) and `offset`, and returns `{total, limit, offset, items}` oldest first. Each item has the meter, building, utility, time, actual, predicted, `lower`/`upper` (as for `/api/predictions`), `severity` (null for a zero-spread group) and its event's id, title and severity.
+`/api/flagged-readings` takes optional `start` and `end` (the chart sets them to one point's period), `building_id`, `utility`, `meter_id`, `event_id`, `severity` (the event's: `low`, `medium` or `high`), `sort=time_asc` (default) or `time_desc`, `limit` (up to 500) and `offset`, and returns `{total, limit, offset, items}`. Each item has the meter, building id and name, utility, time, actual, predicted, `lower`/`upper` (as for `/api/predictions`), `severity` (null for a zero-spread group; the dashboard doesn't show it) and its event's id, title and severity.
 
 The per-building `consumption` and `predictions` endpoints **sum** raw readings in each bucket, so hours with 15-minute data come out about 4× too high. Use the endpoints above for charts.
 

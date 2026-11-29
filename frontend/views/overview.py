@@ -13,6 +13,7 @@ from common import (
     PREDICTION_COLOR,
     display_event_table,
     display_kpis,
+    flag_table,
     format_short,
     keep_valid,
 )
@@ -281,10 +282,6 @@ def show_chart(points, interval, events, start, end, title):
         st.caption("Click a point marked ✕ to list its flagged readings.")
 
 
-def format_severity(value):
-    return "Zero spread" if value is None else f"{value:+.2f}"
-
-
 def show_flagged_readings(start, interval):
     page = api_client.get(
         "/api/flagged-readings",
@@ -300,46 +297,12 @@ def show_flagged_readings(start, interval):
     if page["total"] > FLAG_PAGE_LIMIT:
         st.caption(f"Showing the first {FLAG_PAGE_LIMIT} of {page['total']:,}. Zoom in to see the rest.")
 
-    readings = page["items"]
-    table = pd.DataFrame({
-        "Time (UTC)": [pd.Timestamp(reading["time"]) for reading in readings],
-        "Building": [reading["sitename"] for reading in readings],
-        "Utility": [reading["utility"].title() for reading in readings],
-        "Meter": [str(reading["meterid"]) for reading in readings],
-        "Actual (kWh)": [reading["actual"] for reading in readings],
-        "Predicted (kWh)": [reading["predicted"] for reading in readings],
-        "Lower (kWh)": [reading["lower"] for reading in readings],
-        "Upper (kWh)": [reading["upper"] for reading in readings],
-        "Severity": [format_severity(reading["severity"]) for reading in readings],
-        "Event": [reading["event_title"] for reading in readings],
-        "Event Severity": [(reading["event_severity"] or "").title() for reading in readings],
-    })
-    number = st.column_config.NumberColumn(format="%.2f")
-    selected = st.dataframe(
-        table,
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-        key=f"flag_table_{start:%Y%m%d%H}_{interval}",
-        column_config={
-            "Time (UTC)": st.column_config.DatetimeColumn(format="MMM D, YYYY HH:mm"),
-            "Actual (kWh)": number,
-            "Predicted (kWh)": number,
-            "Lower (kWh)": number,
-            "Upper (kWh)": number,
-        },
-    )
-    st.caption(
-        "A reading is flagged when it is below Lower or above Upper. Severity is how far outside, in "
-        "multiples of that side's range; \"Zero spread\" means training saw no variation there, so any "
-        "difference is flagged."
-    )
-
-    rows = selected.selection.rows
-    if not rows:
+    reading = flag_table(page["items"], key=f"flag_table_{start:%Y%m%d%H}_{interval}")
+    if reading is None:
         st.caption("Select a row to open its event in the Anomaly Log.")
-    elif st.button(f"Open event: {readings[rows[0]]['event_title']}"):
-        st.session_state.selected_event_id = readings[rows[0]]["event_id"]
+    elif st.button(f"Open event: {reading['event_title']}"):
+        st.session_state.selected_event_id = reading["event_id"]
+        st.session_state.anomaly_log_tab = "Events"
         st.switch_page("views/anomaly_log.py")
 
 

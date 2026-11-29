@@ -1,10 +1,20 @@
+from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from energyiq.api.db import fetch_dicts
-from energyiq.api.deps import DB, TimeRange, check_range_size, required_range
-from energyiq.api.schemas import Agg, Comparison, FlaggedReadingPage, SeriesInterval, Usage, Utility
+from energyiq.api.deps import DB, TimeRange, check_range_size, required_range, to_naive_utc
+from energyiq.api.schemas import (
+    Agg,
+    Comparison,
+    EventSeverity,
+    EventSort,
+    FlaggedReadingPage,
+    SeriesInterval,
+    Usage,
+    Utility,
+)
 
 router = APIRouter(prefix="/api", tags=["usage"])
 
@@ -145,23 +155,49 @@ def read_predictions(
     return {"interval": interval, "agg": agg, "points": points, "summary": _summary(db, hours_sql, params, "actual")}
 
 
+FLAGGED_SORTS = {"time_asc": "m.readingtime, m.meterid", "time_desc": "m.readingtime DESC, m.meterid"}
+
+
 @router.get("/flagged-readings", response_model=FlaggedReadingPage)
 def list_flagged_readings(
     db: DB,
-    selected: Selection,
+    start: Annotated[datetime | None, Query(description="Inclusive, UTC unless an offset is given")] = None,
+    end: Annotated[datetime | None, Query(description="Exclusive, UTC unless an offset is given")] = None,
+    building_id: int | None = None,
+    utility: Utility | None = None,
+    meter_id: int | None = None,
+    event_id: int | None = None,
+    severity: Annotated[EventSeverity | None, Query(description="The severity of the reading's event")] = None,
+    sort: EventSort = "time_asc",
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
     """
-    The flagged readings behind one chart point: the same filters as /api/consumption, with start and
-    end set to the point's period. Each has its bounds and the event it belongs to, oldest first.
+    Flagged readings, each with its bounds and the event it belongs to. The chart uses it with start
+    and end set to one point's period; every filter is optional.
     """
-    where, params = selected
-    where += " AND m.is_anomalous"
-    total = db.execute(f"SELECT count(*) FROM meter_readings m WHERE {where}", params).fetchone()[0]
+    if start and end and to_naive_utc(start) >= to_naive_utc(end):
+        raise HTTPException(422, "start must be before end")
+    conditions, params = ["m.is_anomalous"], []
+    for condition, value in (
+        ("m.readingtime >= ?", to_naive_utc(start) if start else None),
+        ("m.readingtime < ?", to_naive_utc(end) if end else None),
+        ("m.building_id = ?", building_id),
+        ("m.utility = ?", utility),
+        ("m.meterid = ?", meter_id),
+        ("m.event_id = ?", event_id),
+        ("e.severity = ?", severity),
+    ):
+        if value is not None:
+            conditions.append(condition)
+            params.append(value)
+    where = " AND ".join(conditions)
+    total = db.execute(
+        f"SELECT count(*) FROM meter_readings m LEFT JOIN events e ON e.id = m.event_id WHERE {where}", params
+    ).fetchone()[0]
     items = fetch_dicts(db, f"""
         WITH {CUTOFFS}
-        SELECT m.meterid, b.sitename, m.utility, m.readingtime AS time, m.readingvalue AS actual,
+        SELECT m.meterid, m.building_id, b.sitename, m.utility, m.readingtime AS time, m.readingvalue AS actual,
                m.predictedvalue AS predicted,
                m.predictedvalue + t.median - t.lower_bound AS lower,
                m.predictedvalue + t.median + t.upper_bound AS upper,
@@ -171,7 +207,7 @@ def list_flagged_readings(
         JOIN buildings b ON b.id = m.building_id
         LEFT JOIN events e ON e.id = m.event_id
         WHERE {where}
-        ORDER BY m.readingtime, m.meterid
+        ORDER BY {FLAGGED_SORTS[sort]}
         LIMIT ? OFFSET ?
     """, [*params, limit, offset])
     return {"total": total, "limit": limit, "offset": offset, "items": items}

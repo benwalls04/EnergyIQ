@@ -30,6 +30,7 @@ READINGS = [
     *quarter_hours(STADIUM_POWER, STADIUM, "ELECTRICITY", "2025-09-01 02:00", [50, 50, 50, 50], predicted=40),
     *one_hour(STADIUM_HEAT, STADIUM, "HEAT", "2025-09-01 00:00", 5, predicted=4, event_id=2, flagged=True),
     *one_hour(LIBRARY_POWER, LIBRARY, "ELECTRICITY", "2025-09-01 00:00", 1000, predicted=900),
+    *one_hour(STADIUM_HEAT, STADIUM, "HEAT", "2025-10-02 00:00", 9, predicted=4, event_id=2, flagged=True),
 ]
 
 EVENTS = [
