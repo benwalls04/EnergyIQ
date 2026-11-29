@@ -221,7 +221,6 @@ data/
 ## Not done yet
 
 - Simulated alert emails (the events table has the text; nothing sends it yet).
-- Dashboard.
 - `sweep.py` still targets the old training setup.
 
 ## Adding a dependency
