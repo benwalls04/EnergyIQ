@@ -12,20 +12,24 @@ The pipeline has three steps, and all three are built.
 
 ### How the bounds are calculated
 
-For each group, using only readings from before the training cutoff:
+The bounds are on the model's **residuals** (`residual = actual - predicted`), not on the raw readings. For each group, using only the training residuals from before the training cutoff:
 
 ```
-median       = median reading
-lower_spread = median distance below the median   (readings below it only)
-upper_spread = median distance above the median   (readings above it only)
+median       = median residual
+lower_spread = median distance below the median   (residuals below it only)
+upper_spread = median distance above the median   (residuals above it only)
 
-lower_bound  = max(0, median - k * lower_spread)
-upper_bound  = median + k * upper_spread
+lower_bound  = k * lower_spread
+upper_bound  = k * upper_spread
 ```
+
+A reading is flagged when `residual - median > upper_bound` or `residual - median < -lower_bound`.
 
 - `k` is `ANOMALY_K` in `config.py`.
 - The two sides are measured separately because energy spikes are usually bigger than drops. A single symmetric width would hide drops.
-- A flagged reading also gets a **severity**: `(reading - median) / (distance from the median to the bound it crossed)`.
+- `group_thresholds.lower_bound` / `upper_bound` store these k-scaled spreads, not absolute reading values.
+- A flagged reading also gets a **severity**: `(residual - median) / (the bound on the side it crossed)`.
+- A bound of 0 (a group whose residuals never moved to that side) gives a severity of ±inf. The API returns these as `null`.
   - Above **+1** is a spike, below **−1** is a drop. +3 means three times as far out as the bound.
 - A group that never appeared in the training data has no bounds, so its readings are never flagged.
 
@@ -45,6 +49,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1      # Windows PowerShell (every new terminal)
 source .venv/bin/activate         # macOS/Linux
 pip install -r requirements.txt
+pip install -r ../frontend/requirements.txt   # for the dashboard
 ```
 
 If PowerShell says scripts are disabled, run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once. In VS Code, pick `backend/.venv` with **Python: Select Interpreter**.
@@ -96,12 +101,12 @@ To browse the database, install the **DuckDB** VS Code extension, then run **Duc
 
 ## Loading the LLM events
 
-`scripts/generate_emails.py` sends each building's flagged readings to Claude in headless mode (`claude -p`), one utility and one calendar month at a time. Claude groups them into events, and the results are saved to a JSON log in `scripts/logs/`. Making the log needs Claude Code installed and signed in, so only one person runs that part. The finished log is committed, and everyone else loads it into their own database.
+`scripts/generate_emails.py` sends each building's flagged readings to Claude in headless mode (`claude -p`), one utility and one calendar month at a time. Claude groups them into events, and the results are saved to a JSON log in `data/logs/`. Making the log needs Claude Code installed and signed in, so only one person runs that part. The finished log is committed, and everyone else loads it into their own database.
 
 After a `--replay` build, run:
 
 ```bash
-python -m scripts.generate_emails --resume scripts/logs/emails.json
+python -m scripts.generate_emails --resume ../data/logs/emails.json
 ```
 
 Every batch is already in the log, so this makes no Claude calls. It goes straight to the database step, which:
@@ -124,14 +129,14 @@ Gotchas:
 Once everything has been created and the events are cleaned up, you can run the dashboard with:
 
 ```bash
-streamlit run scripts/Dashboard.py
+streamlit run ../frontend/dashboard.py
 ```
 This will launch the app in your default browser at `http://localhost:8501`
 
 Notes:
 
 - This currently pulls the usage data from `raw`.
-- It will stop working if moved from `scripts`.
+- It finds `data/` relative to its own location, so it stops working if moved out of `frontend/`.
 
 ## Database tables
 
@@ -200,6 +205,7 @@ backend/
 │   ├── config.py           # settings (see table above)
 │   ├── models.py           # database tables
 │   ├── ingest.py           # CSV loading, database writes
+│   ├── api/                # FastAPI service (see api/README.md)
 │   └── ml/
 │       ├── preprocess.py   # DB rows -> features, groups, training-data cleaning
 │       ├── train.py        # experiment training (train) and replay training (train_replay)
@@ -209,13 +215,15 @@ backend/
 │       └── models/replay/  # models saved by --replay
 ├── scripts/
 │   ├── build_db.py         # builds the database (plain or --replay)
-│   ├── Dashboard.py        # launches the dashboard and aggregates data based on selected view
-│   ├── generate_emails.py  # groups candidates into events with Claude, loads them into the database
-│   └── logs/               # event logs from generate_emails (the committed one is loaded with --resume)
+│   └── generate_emails.py  # groups candidates into events with Claude, loads them into the database
+└── requirements.txt
+frontend/
+├── dashboard.py            # launches the dashboard and aggregates data based on selected view
 └── requirements.txt
 data/
 ├── raw/                    # source CSVs: one folder per 6-month segment + weather_data/
-└── db/                     # energyiq.duckdb (not committed)
+├── db/                     # energyiq.duckdb (not committed)
+└── logs/                   # event logs from generate_emails (the committed one is loaded with --resume)
 ```
 
 ## Not done yet
@@ -227,5 +235,5 @@ data/
 ## Adding a dependency
 
 1. `pip install <package>` with the venv active.
-2. Add it to `backend/requirements.txt` and commit.
+2. Add it to `backend/requirements.txt` (or `frontend/requirements.txt` if only the dashboard uses it) and commit.
 3. Teammates run `pip install -r requirements.txt` after pulling.

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 
-from api.deps import DB
-from api.schemas import ModelInfo, PerformanceReport
+from energyiq.api.deps import DB
+from energyiq.api.schemas import ModelInfo, PerformanceReport
 from energyiq.ml.evaluation import TRIM_PCT
 
 router = APIRouter(prefix="/api/models", tags=["models"])

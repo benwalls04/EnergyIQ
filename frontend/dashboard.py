@@ -1,0 +1,1014 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import duckdb
+import os
+import re
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+from matplotlib.lines import Line2D
+from pathlib import Path
+
+# DATA PROCESSING FLOW
+# --------------------
+# CSV Input
+# ↓
+# Validate required columns
+# ↓
+# Pull predictions & events from DB
+# ↓
+# Clean and convert data types
+# ↓
+# Filter by utility type
+# ↓
+# Combine duplicate timestamps
+# ↓
+# Aggregate by Month / Day / Hour
+# ↓
+# Display charts and summary tables
+
+st.set_page_config(page_title="Energy Usage Dashboard", layout="wide")
+
+# ----------------------------------------------------
+# Session-state variables for Previous Zoom button
+# ----------------------------------------------------
+
+if "nav_target_year" not in st.session_state:
+    st.session_state.nav_target_year = None
+
+if "selected_year" not in st.session_state:
+    st.session_state.selected_year = "All Years"
+
+if "nav_target_month" not in st.session_state:
+    st.session_state.nav_target_month = None
+
+if "selected_month_label" not in st.session_state:
+    st.session_state.selected_month_label = "Monthly Summary"
+
+if "nav_target_day" not in st.session_state:
+    st.session_state.nav_target_day = None
+
+if "selected_day" not in st.session_state:
+    st.session_state.selected_day = "Daily Summary"
+
+if "last_zoomed_view" not in st.session_state:
+    st.session_state.last_zoomed_view = None
+    
+if "scroll_to_top" not in st.session_state:
+    st.session_state.scroll_to_top = False
+
+# ----------------------------------------------------
+# FORMATTING
+# ----------------------------------------------------
+
+EVENT_MARKER_COLOR = "#FFD700"
+ACTUAL_COLOR = "#BA0C2F"
+PREDICTION_COLOR = "#A7B1B7"
+BACKGROUND_COLOR = "#BFC6CB"
+CHART_AREA_COLOR = "#F7F7F7"
+
+# ----------------------------------------------------
+# UTILITY FUNCTIONS
+# ----------------------------------------------------
+
+def format_short(value):
+    if value >= 1_000_000:
+        return f"{value/1_000_000:.1f}M"
+    elif value >= 1_000:
+        return f"{value/1_000:.1f}k"
+    else:
+        return f"{value:.0f}"
+
+
+def plot_event_markers(ax, x, data, event_mask):
+
+    if not event_mask.any():
+        return
+
+    heights = data.loc[event_mask, "Usage"]
+
+    y_max = ax.get_ylim()[1]
+
+    offset = np.minimum(heights * 0.05, y_max * 0.035)
+
+    marker_y = np.maximum(heights - offset, 0)
+
+    ax.scatter(
+        x[event_mask],
+        marker_y,
+        marker="^",
+        color=EVENT_MARKER_COLOR,
+        edgecolor="black",
+        s=200,
+        zorder=10,
+    )
+
+    for xi, yi in zip(x[event_mask], marker_y):
+        ax.text(
+            xi,
+            yi - (yi * 0.015),
+            "!",
+            ha="center",
+            va="center",
+            color="black",
+            fontsize=11,
+            fontweight="bold",
+            zorder=11,
+        )
+
+
+def display_event_table(visible_events, allow_zoom=True):
+    if visible_events.empty:
+        return
+
+    visible_events = visible_events.groupby(
+        ["start_time", "title", "description"], as_index=False
+    ).agg({"meterid": lambda x: ", ".join(sorted(set(x.astype(str))))})
+
+    event_table = (
+        visible_events[["start_time", "title", "description", "meterid"]]
+        .sort_values("start_time")
+        .copy()
+    )
+
+    event_table["start_time"] = (
+        event_table["start_time"]
+        .dt.strftime("%b %d, %Y %H:%M")
+        .str.replace(" 0", " ", regex=False)
+    )
+
+    event_table = event_table.rename(
+        columns={
+            "start_time": "Start Time",
+            "title": "Short Description",
+            "description": "Details",
+            "meterid": "Meter ID",
+        }
+    )
+
+    st.subheader("Alerts in Current View")
+
+    event_table["Meter ID"] = event_table["Meter ID"].astype(str)
+
+    header_cols = st.columns([2, 2, 4, 1, 1])
+
+    header_cols[0].markdown("**Start Time**")
+    header_cols[1].markdown("**Alert**")
+    header_cols[2].markdown("**Details**")
+    header_cols[3].markdown("**Meter**")
+
+    if allow_zoom:
+        header_cols[4].markdown("**Zoom**")
+
+    for row_num, (_, row) in enumerate(event_table.iterrows()):
+
+        cols = st.columns([2, 2, 4, 1, 1])
+
+        cols[0].write(row["Start Time"])
+        cols[1].write(row["Short Description"])
+        cols[2].write(row["Details"])
+        cols[3].write(row["Meter ID"])
+
+        if allow_zoom:
+
+            with cols[4]:
+
+                if st.button("🔍", key=f"zoom_{row_num}"):
+                    event_date = pd.to_datetime(
+                        visible_events.sort_values("start_time")
+                        .reset_index(drop=True)
+                        .loc[row_num, "start_time"]
+                    )
+
+                    st.session_state.last_zoomed_view = {
+                        "selected_year": str(event_date.year),
+                        "selected_month_label": event_date.strftime("%b %Y"),
+                        "selected_day": str(event_date.day),
+                    }
+
+                    st.session_state.nav_target_year = str(event_date.year)
+                    st.session_state.nav_target_month = event_date.strftime("%b %Y")
+                    st.session_state.nav_target_day = str(event_date.day)
+                    st.session_state.scroll_to_top = True
+
+                    st.rerun()
+
+
+def format_axis(value, pos):
+    return f"{value:,.0f}"
+
+
+formatter = FuncFormatter(format_axis)
+
+
+def display_kpis(df, usage_col):
+    total_usage = df[usage_col].sum()
+    avg_usage = df[usage_col].mean()
+    max_usage = df[usage_col].max()
+    reading_count = len(df)
+
+    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+
+    kpi1.metric("Total Usage (kWh)", f"{total_usage:,.0f}")
+    kpi2.metric("Average Hourly Usage (kWh)", f"{avg_usage:,.2f}")
+    kpi3.metric("Peak Reading (kWh)", f"{max_usage:,.2f}")
+    kpi4.metric("Readings", f"{reading_count:,}")
+
+
+def style_chart(ax, fig):
+    fig.patch.set_facecolor(BACKGROUND_COLOR)
+    ax.set_facecolor(CHART_AREA_COLOR)
+
+    ax.grid(axis="y", linestyle="--", alpha=0.3)
+
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+
+# ----------------------------------------------------
+# COLUMN DEFINITIONS
+# ----------------------------------------------------
+
+usage_col = "Total_Usage"
+date_col = "readingtime"
+pred_col = "Predicted_Usage"
+
+# ----------------------------------------------------
+# LOAD AND CACHE DATA
+# ----------------------------------------------------
+
+
+@st.cache_data
+def load_data(data_folder):
+
+    csv_files = list(data_folder.rglob("*.csv"))
+
+    if not csv_files:
+        return None, 0
+
+    dataframes = []
+
+    required_columns = ["sitename", date_col, "readingvalue", "utility"]
+
+    for csv_file in csv_files:
+
+        temp_df = pd.read_csv(csv_file)
+
+        missing = [c for c in required_columns if c not in temp_df.columns]
+
+        if missing:
+            continue
+
+        dataframes.append(temp_df)
+
+    df = pd.concat(dataframes, ignore_index=True)
+
+    df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
+
+    df["readingvalue"] = pd.to_numeric(df["readingvalue"], errors="coerce")
+
+    df = df.dropna(subset=[date_col, "readingvalue"])
+
+    # Treat negative readings as zero
+    df["readingvalue"] = df["readingvalue"].clip(lower=0)
+
+    return df, len(csv_files)
+
+
+@st.cache_data
+def load_db_data(db_path):
+    
+    con = duckdb.connect(db_path)
+
+    predicted_df = con.execute("""
+        SELECT DISTINCT
+            meterid,
+            readingtime,
+            predictedvalue
+        FROM meter_readings
+        WHERE predictedvalue IS NOT NULL
+    """).fetch_df()
+
+    predicted_df["readingtime"] = pd.to_datetime(predicted_df["readingtime"])
+
+    events_df = con.execute("""
+        SELECT
+            title,
+            description,
+            start_time
+        FROM events
+        WHERE start_time IS NOT NULL
+    """).fetch_df()
+
+    events_df["start_time"] = pd.to_datetime(events_df["start_time"], errors="coerce")
+
+    con.close()
+
+    return predicted_df, events_df
+
+
+project_folder = Path(__file__).resolve().parents[1]
+data_folder = project_folder / "data/raw"
+
+df, file_count = load_data(data_folder)
+
+if df is None:
+    st.error("No CSV files found in Data directory")
+    st.stop()
+
+# ------------------------------------------------
+# PULL PREDICTIONS AND ALERTS FROM DB
+# ------------------------------------------------
+
+predicted_df, events_df = load_db_data(project_folder / "data/db/energyiq.duckdb")
+
+df["meterid"] = df["meterid"].astype(str)
+predicted_df["meterid"] = predicted_df["meterid"].astype(str)
+
+df[date_col] = pd.to_datetime(df[date_col])
+
+df = df.merge(predicted_df, on=["meterid", date_col], how="left")
+
+events_df["meterids"] = (
+    events_df["description"].fillna("").apply(lambda x: re.findall(r"\b\d{6}\b", x))
+)
+
+event_meter_df = events_df.explode("meterids").rename(columns={"meterids": "meterid"})
+
+event_meter_df["meterid"] = pd.to_numeric(event_meter_df["meterid"], errors="coerce")
+
+event_meter_df["event_date"] = event_meter_df["start_time"].dt.normalize()
+
+# ------------------------------------------------
+# SIDEBAR FILTERS
+# ------------------------------------------------
+
+st.sidebar.header("Filters")
+site_name = "Multiple Buildings"
+
+building_options = ["All Buildings"] + sorted(df["sitename"].dropna().unique().tolist())
+selected_building = st.sidebar.selectbox("Building", building_options)
+
+if selected_building != "All Buildings":
+    df = df[df["sitename"] == selected_building]
+
+years = sorted(df[date_col].dt.year.dropna().unique().tolist())
+year_options = ["All Years"] + [str(y) for y in years]
+
+if st.session_state.nav_target_year is not None:
+    if st.session_state.nav_target_year in year_options:
+        st.session_state.selected_year = st.session_state.nav_target_year
+    st.session_state.nav_target_year = None
+
+if st.session_state.selected_year not in year_options:
+    st.session_state.selected_year = "All Years"
+
+selected_year = st.sidebar.selectbox(
+    "Year", year_options, key="selected_year"
+)
+
+if selected_year != "All Years":
+    df = df[df[date_col].dt.year == int(selected_year)]
+
+utility_options = ["All Utilities"] + sorted(df["utility"].dropna().unique().tolist())
+selected_utility = st.sidebar.selectbox("Utility Type", utility_options)
+
+if selected_utility != "All Utilities":
+    df = df[df["utility"] == selected_utility]
+
+meter_lookup = df.groupby("meterid", as_index=False).agg(utility=("utility", "first"))
+meter_options = {"All Meters": None}
+
+for _, row in meter_lookup.iterrows():
+    label = f"{row['utility']} - {row['meterid']}"
+    meter_options[label] = str(row["meterid"])
+
+selected_label = st.sidebar.selectbox("Meter", list(meter_options.keys()))
+selected_meter = meter_options[selected_label]
+
+if selected_meter is not None:
+    df = df[df["meterid"].astype(str) == selected_meter]
+
+visible_meterids = set(df["meterid"].astype(str).unique())
+
+meter_events = event_meter_df[
+    event_meter_df["meterid"].astype(str).isin(visible_meterids)
+]
+
+# Map user-friendly names for sidebar
+
+aggregation_options = {
+    "Average (Hourly)": "mean",
+    "Total": "sum",
+    "Maximum": "max",
+    "Minimum": "min",
+}
+
+aggregation_label = st.sidebar.selectbox(
+    "Aggregation", list(aggregation_options.keys())
+)
+
+agg_function = aggregation_options[aggregation_label]
+
+exclude_outliers = st.sidebar.checkbox(
+    "Exclude Extreme Outliers",
+    value=True,
+    help="Removes unusually large readings that may be caused by bad meter data.",
+)
+
+show_predictions = st.sidebar.checkbox(
+    "Display Prediction Overlay",
+    value=True,
+    help="Display predicted usage values alongside actual readings.",
+)
+
+# Add logo, title, and building
+
+display_column = f"{aggregation_label} Usage (kWh)"
+
+header_col1, header_col2 = st.columns([1, 5])
+
+with header_col1:
+    st.image(project_folder / "Logo.png", width=120)
+    st.markdown(
+        '<div id="building-subheader-anchor" style="scroll-margin-top: 3.5rem;"></div>',
+        unsafe_allow_html=True,
+    )
+    st.subheader(selected_building)
+
+with header_col2:
+    st.title("Energy Usage Dashboard")
+
+# Combine duplicate timestamps and group by hour
+
+group_fields = [date_col]
+
+df["Hour"] = pd.to_datetime(df[date_col]).dt.floor("h")
+
+df = df.groupby(["sitename", "Hour"], as_index=False).agg(
+    Total_Usage=("readingvalue", "sum"), Predicted_Usage=("predictedvalue", "sum")
+)
+
+df = df.rename(columns={"Hour": date_col})
+
+outlier_count = 0
+
+if exclude_outliers:
+
+    upper_bound = df[usage_col].quantile(0.999)
+
+    outlier_count = (df[usage_col] > upper_bound).sum()
+
+    df = df[df[usage_col] <= upper_bound]
+
+if outlier_count > 0:
+    st.warning(
+        f"⚠ {outlier_count:,} reading(s) above "
+        f"{upper_bound:,.2f} kWh were excluded."
+    )
+
+if df.empty:
+    st.error("No data available.")
+    st.stop()
+
+# ------------------------------------------------
+# MONTHLY / YEARLY DATA
+# ------------------------------------------------
+
+if selected_year == "All Years":
+    # Show data by year
+
+    monthly_data = (
+        df.assign(Year=df[date_col].dt.year)
+        .groupby("Year", as_index=False)
+        .agg(Usage=(usage_col, agg_function), Predicted=(pred_col, agg_function))
+    )
+
+    monthly_data["MonthLabel"] = monthly_data["Year"].astype(str)
+    monthly_data["MonthDate"] = pd.to_datetime(
+        monthly_data["Year"].astype(str) + "-01-01"
+    )
+
+else:
+    # Show by month for selected year
+
+    monthly_data = (
+        df.assign(Month=df[date_col].dt.to_period("M"))
+        .groupby("Month", as_index=False)
+        .agg(Usage=(usage_col, agg_function), Predicted=(pred_col, agg_function))
+    )
+
+    monthly_data["MonthDate"] = monthly_data["Month"].dt.to_timestamp()
+
+    monthly_data = monthly_data.sort_values("MonthDate").reset_index(drop=True)
+
+    monthly_data["MonthLabel"] = monthly_data["MonthDate"].dt.strftime("%b %Y")
+
+# ------------------------------------------------
+# NAVIGATION
+# ------------------------------------------------
+st.sidebar.header("Navigation")
+
+if st.sidebar.button(
+    "← Previous Zoom",
+    disabled=st.session_state.last_zoomed_view is None,
+    help="Returns to the last day selected using a zoom button.",
+):
+    if st.session_state.last_zoomed_view:
+
+        st.session_state.nav_target_year = st.session_state.last_zoomed_view[
+            "selected_year"
+        ]
+
+        st.session_state.nav_target_month = st.session_state.last_zoomed_view[
+            "selected_month_label"
+        ]
+
+        st.session_state.nav_target_day = st.session_state.last_zoomed_view[
+            "selected_day"
+        ]
+
+        st.session_state.scroll_to_top = True
+
+        st.rerun()
+
+month_labels = monthly_data["MonthLabel"].tolist()
+month_options = ["Monthly Summary"] + month_labels
+
+if st.session_state.nav_target_month is not None:
+    if st.session_state.nav_target_month in month_labels:
+        st.session_state.selected_month_label = st.session_state.nav_target_month
+    st.session_state.nav_target_month = None
+
+if (
+    selected_year == "All Years"
+    or st.session_state.selected_month_label not in month_options
+):
+    st.session_state.selected_month_label = "Monthly Summary"
+
+selected_month_label = st.sidebar.selectbox(
+    "Month",
+    month_options,
+    key="selected_month_label",
+    disabled=(selected_year == "All Years"),
+)
+
+if selected_year == "All Years":
+    event_periods = set(meter_events["start_time"].dt.year)
+
+    event_mask = monthly_data["Year"].isin(event_periods)
+
+else:
+    event_periods = set(meter_events["start_time"].dt.to_period("M"))
+
+    event_mask = monthly_data["Month"].isin(event_periods)
+
+# =================================================
+# MONTHLY VIEW
+# =================================================
+
+if selected_month_label == "Monthly Summary":
+
+    kpi_df = df.copy()
+    kpi_label = "Current Selection"
+
+    display_kpis(kpi_df, usage_col)
+
+    # ------------------------------------------------
+    # Format Chart
+    # ------------------------------------------------
+
+    st.subheader(f"{aggregation_label} Energy Usage" f" ({selected_utility})")
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    style_chart(ax, fig)
+
+    x = np.arange(len(monthly_data))
+    width = 0.4
+
+    # Determine if prediction data is visible in this view
+
+    pred_mask = (
+        monthly_data["Predicted"].notna()
+        & (monthly_data["Predicted"] != 0)
+        & (monthly_data["Predicted"] != monthly_data["Usage"])
+    )
+
+    actual_positions = np.where(show_predictions & pred_mask, x - width / 2, x)
+
+    actual_bars = ax.bar(
+        actual_positions,
+        monthly_data["Usage"],
+        width,
+        color=ACTUAL_COLOR,
+        label="Actual",
+    )
+
+    plot_event_markers(ax, actual_positions, monthly_data, event_mask)
+
+    if show_predictions and pred_mask.any():
+        predicted_bars = ax.bar(
+            x[pred_mask] + width / 2,
+            monthly_data.loc[pred_mask, "Predicted"],
+            width,
+            color=PREDICTION_COLOR,
+            label="Predicted",
+        )
+
+        for bar in predicted_bars:
+            height = bar.get_height()
+            ax.annotate(
+                format_short(height),
+                (bar.get_x() + bar.get_width() / 2, height),
+                ha="center",
+                va="bottom",
+                fontsize=8,
+            )
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(monthly_data["MonthLabel"], rotation=45, ha="right")
+
+    handles, labels = ax.get_legend_handles_labels()
+
+    if event_mask.any():
+        handles.append(
+            Line2D(
+                [],
+                [],
+                marker="^",
+                markersize=10,
+                markerfacecolor=EVENT_MARKER_COLOR,
+                markeredgecolor="black",
+                linestyle="None",
+                label="Alert",
+            )
+        )
+        labels.append("Alert")
+
+    if handles:
+        ax.legend(handles, labels)
+
+    if selected_year == "All Years":
+        ax.set_title(f"{aggregation_label} Usage by Year (kWh)")
+    else:
+        ax.set_title(f"{aggregation_label} Usage by Month (kWh)")
+
+    if selected_year == "All Years":
+        ax.set_xlabel("Year")
+    else:
+        ax.set_xlabel("Month")
+
+    ax.set_ylabel(display_column)
+
+    ax.yaxis.set_major_formatter(formatter)
+
+    plt.xticks(rotation=45, ha="right")
+
+    for bar in actual_bars:
+        height = bar.get_height()
+
+        ax.annotate(
+            format_short(height),
+            (bar.get_x() + bar.get_width() / 2, height),
+            ha="center",
+            va="bottom",
+            fontsize=8,
+        )
+
+    plt.tight_layout()
+
+    st.pyplot(fig)
+
+    # ------------------------------------------------
+    # Determine if events are visible in view
+    # ------------------------------------------------
+
+    if selected_year == "All Years":
+
+        visible_events = meter_events[
+            meter_events["start_time"].dt.year.isin(monthly_data["Year"])
+        ]
+
+    else:
+
+        visible_months = set(monthly_data["Month"])
+
+        visible_events = meter_events[
+            meter_events["start_time"].dt.to_period("M").isin(visible_months)
+        ]
+
+    display_event_table(visible_events, allow_zoom=True)
+
+# =================================================
+# DAILY / HOURLY DRILLDOWN
+# =================================================
+
+else:
+
+    selected_month_date = monthly_data.loc[
+        monthly_data["MonthLabel"] == selected_month_label, "MonthDate"
+    ].iloc[0]
+
+    month_data = df[
+        (df[date_col].dt.year == selected_month_date.year)
+        & (df[date_col].dt.month == selected_month_date.month)
+    ]
+
+    daily_data = (
+        month_data.assign(Day=month_data[date_col].dt.day)
+        .groupby("Day", as_index=False)
+        .agg(Usage=(usage_col, agg_function), Predicted=(pred_col, agg_function))
+    )
+
+    daily_data["EventDate"] = pd.to_datetime(
+        {
+            "year": selected_month_date.year,
+            "month": selected_month_date.month,
+            "day": daily_data["Day"],
+        }
+    )
+
+    available_days = daily_data["Day"].sort_values().tolist()
+    day_options = ["Daily Summary"] + [str(day) for day in available_days]
+
+    if st.session_state.nav_target_day is not None:
+        if st.session_state.nav_target_day in day_options:
+            st.session_state.selected_day = st.session_state.nav_target_day
+        st.session_state.nav_target_day = None
+
+    if st.session_state.selected_day not in day_options:
+        st.session_state.selected_day = "Daily Summary"
+
+    selected_day = st.sidebar.selectbox(
+        "Day",
+        day_options,
+        key="selected_day",
+    )
+
+    visible_dates = set(daily_data["EventDate"])
+
+    visible_events = meter_events[meter_events["event_date"].isin(visible_dates)]
+
+    # =============================================
+    # DAILY VIEW
+    # =============================================
+
+    if selected_day == "Daily Summary":
+
+        kpi_df = month_data.copy()
+        kpi_label = selected_month_label
+
+        display_kpis(kpi_df, usage_col)
+
+        # ------------------------------------------------
+        # Format Chart
+        # ------------------------------------------------
+
+        st.subheader(
+            f"{aggregation_label} Usage by Day - "
+            f"{selected_month_label} "
+            f"({selected_utility})"
+        )
+
+        fig, ax = plt.subplots(figsize=(12, 5))
+        style_chart(ax, fig)
+
+        event_dates = set(meter_events["event_date"].dt.normalize())
+        daily_data["EventDate"] = pd.to_datetime(daily_data["EventDate"]).dt.normalize()
+
+        event_mask = daily_data["EventDate"].isin(event_dates)
+
+        x = np.arange(len(daily_data))
+
+        actual_bars = ax.bar(
+            x,
+            daily_data["Usage"],
+            width=0.8,
+            color=ACTUAL_COLOR,
+            label="Actual",
+        )
+
+        plot_event_markers(ax, x, daily_data, event_mask)
+
+        # Determine if prediction data is visible in this view
+
+        pred_mask = (
+            daily_data["Predicted"].notna()
+            & (daily_data["Predicted"] != 0)
+            & (daily_data["Predicted"] != daily_data["Usage"])
+        )
+
+        if show_predictions and pred_mask.any():
+            ax.plot(
+                x[pred_mask],
+                daily_data.loc[pred_mask, "Predicted"],
+                color=PREDICTION_COLOR,
+                linewidth=3,
+                marker="o",
+                markersize=6,
+                label="Predicted",
+            )
+
+        ax.set_xticks(x)
+        ax.set_xticklabels(daily_data["Day"])
+
+        handles, labels = ax.get_legend_handles_labels()
+
+        if event_mask.any():
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    marker="^",
+                    markersize=10,
+                    markerfacecolor=EVENT_MARKER_COLOR,
+                    markeredgecolor="black",
+                    linestyle="None",
+                    label="Alert",
+                )
+            )
+            labels.append("Alert")
+
+        if handles:
+            ax.legend(handles, labels)
+
+        ax.set_title(f"{aggregation_label} Usage by Day (kWh)")
+
+        ax.set_xlabel("Day of Month")
+
+        ax.set_ylabel(display_column)
+
+        ax.yaxis.set_major_formatter(formatter)
+
+        for bar in actual_bars:
+            height = bar.get_height()
+
+            ax.annotate(
+                format_short(height),
+                (bar.get_x() + bar.get_width() / 2, height),
+                ha="center",
+                va="bottom",
+                fontsize=8,
+            )
+
+        plt.tight_layout()
+
+        st.pyplot(fig)
+
+        display_event_table(visible_events)
+
+    # =============================================
+    # HOURLY VIEW
+    # =============================================
+
+    else:
+
+        selected_day = int(selected_day)
+
+        day_data = month_data[month_data[date_col].dt.day == selected_day]
+
+        # ------------------------------------------------
+        # KPI Calculations (stats along the top)
+        # ------------------------------------------------
+
+        kpi_df = day_data.copy()
+
+        display_kpis(kpi_df, usage_col)
+
+        kpi_label = (
+            f"{selected_month_date.strftime('%b')} "
+            f"{selected_day}, "
+            f"{selected_month_date.year}"
+        )
+
+        hourly_data = (
+            day_data.assign(Hour=day_data[date_col].dt.hour)
+            .groupby("Hour", as_index=False)
+            .agg(Usage=(usage_col, agg_function), Predicted=(pred_col, agg_function))
+        )
+
+        selected_date = pd.Timestamp(
+            year=selected_month_date.year,
+            month=selected_month_date.month,
+            day=selected_day,
+        )
+
+        day_events = meter_events[
+            meter_events["event_date"] == selected_date.normalize()
+        ]
+
+        # Ensure all 24 hours are displayed even if readings are missing
+
+        all_hours = pd.DataFrame({"Hour": list(range(24))})
+
+        hourly_data = all_hours.merge(hourly_data, on="Hour", how="left").fillna(0)
+
+        event_hours = set(day_events["start_time"].dt.hour)
+        event_mask = hourly_data["Hour"].isin(event_hours)
+
+        # ------------------------------------------------
+        # Format Chart
+        # ------------------------------------------------
+
+        st.subheader(
+            f"{aggregation_label} Usage - "
+            f"{selected_month_date.strftime('%B')} "
+            f"{selected_day}, "
+            f"{selected_month_date.year} "
+            f" ({selected_utility})"
+        )
+
+        fig, ax = plt.subplots(figsize=(12, 5))
+        style_chart(ax, fig)
+
+        x = np.arange(len(hourly_data))
+
+        actual_bars = ax.bar(
+            x,
+            hourly_data["Usage"],
+            width=0.8,
+            color=ACTUAL_COLOR,
+            label="Actual",
+        )
+
+        plot_event_markers(ax, x, hourly_data, event_mask)
+
+        # Determine if prediction data is visible in this view
+
+        pred_mask = (
+            hourly_data["Predicted"].notna()
+            & (hourly_data["Predicted"] != 0)
+            & (hourly_data["Predicted"] != hourly_data["Usage"])
+        )
+
+        if show_predictions and pred_mask.any():
+            ax.plot(
+                x[pred_mask],
+                hourly_data.loc[pred_mask, "Predicted"],
+                color=PREDICTION_COLOR,
+                linewidth=3,
+                marker="o",
+                markersize=6,
+                label="Predicted",
+            )
+
+        ax.set_xticks(x)
+        ax.set_xticklabels(hourly_data["Hour"])
+
+        handles, labels = ax.get_legend_handles_labels()
+
+        if event_mask.any():
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    marker="^",
+                    markersize=10,
+                    markerfacecolor=EVENT_MARKER_COLOR,
+                    markeredgecolor="black",
+                    linestyle="None",
+                    label="Alert",
+                )
+            )
+            labels.append("Alert")
+
+        if handles:
+            ax.legend(handles, labels)
+
+        ax.set_title(f"{aggregation_label} Usage (kWh)")
+
+        ax.set_xlabel("Hour of Day")
+
+        ax.set_ylabel(display_column)
+
+        ax.yaxis.set_major_formatter(formatter)
+
+        for bar in actual_bars:
+            height = bar.get_height()
+
+            ax.annotate(
+                format_short(height),
+                (bar.get_x() + bar.get_width() / 2, height),
+                ha="center",
+                va="bottom",
+                fontsize=8,
+            )
+
+        plt.tight_layout()
+
+        st.pyplot(fig)
+
+        display_event_table(day_events)
+
+if st.session_state.scroll_to_top:
+    st.session_state.scroll_to_top = False
+    st.iframe(
+        """
+        <script>
+            const anchor = window.parent.document.getElementById('building-subheader-anchor');
+            if (anchor) {
+                anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        </script>
+        """,
+    )

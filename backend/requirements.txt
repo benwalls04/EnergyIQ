@@ -3,12 +3,10 @@ duckdb-engine>=0.13
 fastapi
 httpx
 ipykernel
-matplotlib
 numpy
 pandas
 pytest
 scikit-learn
-streamlit
 sqlalchemy>=2.0
 uvicorn
 wandb

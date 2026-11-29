@@ -8,7 +8,7 @@ From `backend/`:
 
 ```bash
 python -m scripts.build_db --replay   # once, or after the data/model changes
-uvicorn api.main:app --reload
+uvicorn energyiq.api.main:app --reload
 ```
 
 Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
