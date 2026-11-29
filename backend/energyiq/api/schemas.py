@@ -245,3 +245,18 @@ class ModelPerformance(BaseModel):
 class PerformanceReport(BaseModel):
     trim_pct: float = Field(description="Largest share of residuals dropped before mae, rmse and r2")
     models: list[ModelPerformance]
+
+
+class ReplayReading(BaseModel):
+    time: datetime
+    meterid: int
+    actual: float
+    predicted: float | None
+    is_anomalous: bool
+
+
+class ReplayDay(BaseModel):
+    start: datetime
+    end: datetime
+    next_start: datetime | None = Field(description="Null on the last day with readings")
+    readings: list[ReplayReading]

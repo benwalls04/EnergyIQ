@@ -37,6 +37,7 @@ Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
 | `GET /api/weather` | Campus weather per hour, day or month |
 | `GET /api/models` | Replay models and the period each predicts |
 | `GET /api/models/performance` | Accuracy of each model (slow on the first call, then cached) |
+| `GET /api/replay` | One day of stored raw readings for one building and utility, for replay playback |
 
 `interval=15min` is limited to 93 days and `interval=hour` to 2 years.
 
@@ -53,6 +54,8 @@ Open http://127.0.0.1:8000/docs to see every endpoint and try them out.
 The per-building `consumption` and `predictions` endpoints **sum** raw readings in each bucket, so hours with 15-minute data come out about 4× too high. Use the endpoints above for charts.
 
 `/api/events` returns a page (`total`, `limit`, `offset`, `items`) of events that overlap `start`–`end`; either bound can be left out. `meter_id` matches events that any of that meter's readings are linked to, through `meter_readings.event_id`. `severity` is `low`, `medium` or `high`. `sort=time_asc` (default) or `time_desc` orders by start time, then id. Event ids change whenever events are reloaded, so don't store them.
+
+`/api/replay` takes `building_id`, `utility` and `start` (all required) and returns the raw readings from `start` to one day later (`time`, `meterid`, `actual`, `predicted`, `is_anomalous`), 15-minute where the data is. It only reads what the replay build stored; nothing is predicted or flagged on request. `next_start` is the start of the following day, or null when no later readings exist.
 
 ## Files
 

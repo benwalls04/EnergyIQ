@@ -18,4 +18,7 @@ page = st.navigation(
         st.Page("views/replay.py", title="Replay"),
     ]
 )
+if page.title != "Replay":
+    for key in [key for key in st.session_state if key.startswith("replay_")]:
+        del st.session_state[key]
 page.run()

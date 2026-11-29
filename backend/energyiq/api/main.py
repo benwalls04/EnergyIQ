@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from energyiq.api.db import connect
 from energyiq.api.deps import DB
 from energyiq.api.predictions import ModelStore
-from energyiq.api.routers import anomalies, buildings, events, models, usage, weather
+from energyiq.api.routers import anomalies, buildings, events, models, replay, usage, weather
 from energyiq.api.schemas import Health
 from energyiq import config
 
@@ -43,7 +43,7 @@ def create_app(db_path: Path | None = None, models_dir: Path | None = None) -> F
         allow_methods=["GET", "PATCH"],
         allow_headers=["Content-Type"],
     )
-    for module in (buildings, usage, events, anomalies, weather, models):
+    for module in (buildings, usage, events, anomalies, weather, models, replay):
         app.include_router(module.router)
 
     @app.get("/health", response_model=Health, tags=["health"])
