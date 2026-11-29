@@ -33,6 +33,19 @@ def show_event(event):
         st.markdown(f"**Why this severity:** {event['severity_reason']}")
 
 
+def close_selected_event():
+    st.session_state.selected_event_id = None
+
+
+def show_selected_event():
+    event = api_client.get(f"/api/events/{st.session_state.selected_event_id}")
+    title_col, close_col = st.columns([6, 1])
+    title_col.subheader("Linked Event")
+    close_col.button("Close", on_click=close_selected_event, width="stretch")
+    show_event(event)
+    st.divider()
+
+
 def show_events_tab(buildings):
     building_ids = {building["sitename"]: building["id"] for building in buildings}
     filter_cols = st.columns(6)
@@ -118,6 +131,8 @@ st.title("Anomaly Log")
 events_tab, flags_tab = st.tabs(["Events", "Flags"])
 
 with events_tab:
+    if st.session_state.get("selected_event_id") is not None:
+        show_selected_event()
     show_events_tab(api_client.get("/api/buildings"))
 
 with flags_tab:

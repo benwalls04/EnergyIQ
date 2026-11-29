@@ -88,6 +88,7 @@ class UsagePoint(BaseModel):
     time: datetime
     value: float
     n_hours: int = Field(description="Hours in the period that have readings")
+    n_flagged: int = Field(description="Flagged readings in the period")
 
 
 class Usage(BaseModel):
@@ -104,6 +105,9 @@ class ComparisonPoint(BaseModel):
     coverage: float = Field(description="Share of the period's hours with readings that have a prediction")
     covered_from: datetime | None = Field(description="First hour in the period that has a prediction")
     n_hours: int = Field(description="Hours in the period that have readings")
+    n_flagged: int = Field(description="Flagged readings in the period")
+    lower: float | None = Field(None, description="Only when one meter is selected: the lower flagging bound")
+    upper: float | None = Field(None, description="Only when one meter is selected: the upper flagging bound")
 
 
 class Comparison(BaseModel):
@@ -260,3 +264,25 @@ class ReplayDay(BaseModel):
     end: datetime
     next_start: datetime | None = Field(description="Null on the last day with readings")
     readings: list[ReplayReading]
+
+
+class FlaggedReading(BaseModel):
+    meterid: int
+    sitename: str
+    utility: str
+    time: datetime
+    actual: float
+    predicted: float | None
+    lower: float | None = Field(description="Below this the reading is flagged")
+    upper: float | None = Field(description="Above this the reading is flagged")
+    severity: float | None = Field(description="Null when the bound equals the median (zero spread)")
+    event_id: int | None
+    event_title: str | None
+    event_severity: str | None
+
+
+class FlaggedReadingPage(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[FlaggedReading]

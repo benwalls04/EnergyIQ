@@ -35,9 +35,35 @@ HOVER_FORMATS = {"day": "%b %d, %Y", "hour": "%b %d, %Y %H:%M"}
 
 LINE_FREQUENCIES = {"day": "D", "hour": "h"}
 
+BAND_COLOR = "rgba(167, 177, 183, 0.35)"
+
+FLAG_COLOR = "#1F1F1F"
+
+FLAG_PAGE_LIMIT = 500
+
 
 def short_date(time):
     return f"{time:%b} {time.day}"
+
+
+def period_end(time, interval):
+    if interval == "year":
+        return time + pd.DateOffset(years=1)
+    if interval == "month":
+        return time + pd.offsets.MonthBegin(1)
+    if interval == "day":
+        return time + pd.Timedelta(days=1)
+    return time + pd.Timedelta(hours=1)
+
+
+def period_label(time, interval):
+    if interval == "year":
+        return str(time.year)
+    if interval == "month":
+        return f"{time:%B %Y}"
+    if interval == "day":
+        return f"{time:%B} {time.day}, {time.year} (UTC)"
+    return f"{time:%B} {time.day}, {time:%Y %H:%M} UTC"
 
 
 def period_start(time, interval):
@@ -60,18 +86,18 @@ def fetch_points(start, end, interval):
         "exclude_flagged": exclude_flagged,
     }
     usage = api_client.get("/api/consumption", **params)
-    points = pd.DataFrame(usage["points"], columns=["time", "value", "n_hours"])
+    points = pd.DataFrame(usage["points"], columns=["time", "value", "n_hours", "n_flagged"])
     points["time"] = pd.to_datetime(points["time"])
 
     if show_predictions:
         comparison = api_client.get("/api/predictions", **params)
-        predicted = pd.DataFrame(comparison["points"], columns=["time", "actual", "predicted"])
+        predicted = pd.DataFrame(comparison["points"], columns=["time", "actual", "predicted", "lower", "upper"])
         predicted["time"] = pd.to_datetime(predicted["time"])
         points = points.merge(predicted, on="time", how="left")
     else:
-        points = points.assign(actual=None, predicted=None)
+        points = points.assign(actual=None, predicted=None, lower=None, upper=None)
 
-    points["predicted"] = points["predicted"].astype(float)
+    points[["predicted", "lower", "upper"]] = points[["predicted", "lower", "upper"]].astype(float)
     points["shown"] = points["actual"].where(points["predicted"].notna(), points["value"]).astype(float)
     return points, usage["summary"]
 
@@ -83,10 +109,11 @@ def add_event_markers(fig, points, x_values, events, interval):
         label = f"{event['title']}<br>Starts {short_date(start)}, {start:%Y %H:%M} UTC"
         titles.setdefault(period_start(start, interval), []).append(label)
 
-    marker_x, marker_y, marker_text = [], [], []
+    marker_x, marker_y, marker_text, marker_periods = [], [], [], []
     for x, row in zip(x_values, points.itertuples()):
         if row.time in titles and pd.notna(row.shown):
             marker_x.append(x)
+            marker_periods.append(row.time.isoformat())
             marker_y.append(max(row.shown, row.predicted if pd.notna(row.predicted) else 0) * 1.08)
             marker_text.append("<br><br>".join(titles[row.time]))
 
@@ -102,9 +129,30 @@ def add_event_markers(fig, points, x_values, events, interval):
                 color=EVENT_MARKER_COLOR,
                 line=dict(color="black", width=1),
             ),
-            customdata=marker_text,
-            hovertemplate="Alert: %{customdata}<extra></extra>",
+            customdata=marker_periods,
+            hovertext=marker_text,
+            hovertemplate="Alert: %{hovertext}<extra></extra>",
         )
+
+
+def periods(points):
+    return points["time"].map(pd.Timestamp.isoformat)
+
+
+def add_flag_markers(fig, points, x_values):
+    flagged = points["n_flagged"].fillna(0) > 0
+    if not flagged.any():
+        return
+    fig.add_scatter(
+        x=[x for x, keep in zip(x_values, flagged) if keep],
+        y=points.loc[flagged, "shown"],
+        mode="markers",
+        name="Flagged",
+        marker=dict(symbol="x", size=11, color=FLAG_COLOR, line=dict(color="white", width=1)),
+        customdata=periods(points)[flagged],
+        hovertext=points.loc[flagged, "n_flagged"].astype(int),
+        hovertemplate="Flagged readings: %{hovertext} (click to list)<extra></extra>",
+    )
 
 
 def bar_chart(points, interval, events):
@@ -120,6 +168,7 @@ def bar_chart(points, interval, events):
         y=points["shown"],
         name="Actual",
         marker_color=ACTUAL_COLOR,
+        customdata=periods(points),
         text=[format_short(value) for value in points["shown"]],
         textposition="outside",
         hovertemplate="Actual: %{y:,.0f} kWh<extra></extra>",
@@ -131,12 +180,14 @@ def bar_chart(points, interval, events):
             y=points["predicted"],
             name="Predicted",
             marker_color=PREDICTION_COLOR,
+            customdata=periods(points),
             text=[format_short(value) if pd.notna(value) else "" for value in points["predicted"]],
             textposition="outside",
             hovertemplate="Predicted: %{y:,.0f} kWh<extra></extra>",
         )
 
     add_event_markers(fig, points, labels, events, interval)
+    add_flag_markers(fig, points, labels)
     fig.update_xaxes(type="category")
     return fig
 
@@ -149,9 +200,33 @@ def line_chart(points, interval, events, start, end):
 
     fig = go.Figure()
 
+    if interval == "hour" and points["lower"].notna().any():
+        fig.add_scatter(
+            x=points["time"],
+            y=points["upper"],
+            customdata=periods(points),
+            mode="lines",
+            name="Upper Bound",
+            line=dict(width=0),
+            showlegend=False,
+            hovertemplate="Upper bound: %{y:,.2f} kWh<extra></extra>",
+        )
+        fig.add_scatter(
+            x=points["time"],
+            y=points["lower"],
+            customdata=periods(points),
+            mode="lines",
+            name="Expected Range",
+            line=dict(width=0),
+            fill="tonexty",
+            fillcolor=BAND_COLOR,
+            hovertemplate="Lower bound: %{y:,.2f} kWh<extra></extra>",
+        )
+
     fig.add_scatter(
         x=points["time"],
         y=points["shown"],
+        customdata=periods(points),
         mode="lines+markers",
         name="Actual",
         line=dict(color=ACTUAL_COLOR, width=3),
@@ -162,6 +237,7 @@ def line_chart(points, interval, events, start, end):
         fig.add_scatter(
             x=points["time"],
             y=points["predicted"],
+            customdata=periods(points),
             mode="lines+markers",
             name="Predicted",
             line=dict(color=PREDICTION_COLOR, width=3),
@@ -169,6 +245,7 @@ def line_chart(points, interval, events, start, end):
         )
 
     add_event_markers(fig, points, points["time"], events, interval)
+    add_flag_markers(fig, points, points["time"])
     fig.update_xaxes(
         tickformat="%b %d" if interval == "day" else "%H:%M",
         hoverformat=f"{HOVER_FORMATS[interval]} UTC",
@@ -194,7 +271,76 @@ def show_chart(points, interval, events, start, end, title):
         yaxis=dict(tickformat=",.0f", gridcolor="rgba(0, 0, 0, 0.15)", griddash="dash"),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
-    st.plotly_chart(fig, width="stretch")
+    chart_key = f"overview_chart_{interval}_{start:%Y%m%d}_{selection}_{agg}_{exclude_flagged}"
+    chart = st.plotly_chart(fig, width="stretch", on_select="rerun", selection_mode="points", key=chart_key)
+
+    clicked = [point["customdata"] for point in chart.selection.points if point.get("customdata")]
+    if clicked:
+        show_flagged_readings(pd.Timestamp(clicked[0]), interval)
+    elif points["n_flagged"].fillna(0).any():
+        st.caption("Click a point marked ✕ to list its flagged readings.")
+
+
+def format_severity(value):
+    return "Zero spread" if value is None else f"{value:+.2f}"
+
+
+def show_flagged_readings(start, interval):
+    page = api_client.get(
+        "/api/flagged-readings",
+        **selection,
+        start=start.isoformat(),
+        end=period_end(start, interval).isoformat(),
+        limit=FLAG_PAGE_LIMIT,
+    )
+    st.subheader(f"Flagged Readings in {period_label(start, interval)}")
+    if page["total"] == 0:
+        st.info("No flagged readings in this point.")
+        return
+    if page["total"] > FLAG_PAGE_LIMIT:
+        st.caption(f"Showing the first {FLAG_PAGE_LIMIT} of {page['total']:,}. Zoom in to see the rest.")
+
+    readings = page["items"]
+    table = pd.DataFrame({
+        "Time (UTC)": [pd.Timestamp(reading["time"]) for reading in readings],
+        "Building": [reading["sitename"] for reading in readings],
+        "Utility": [reading["utility"].title() for reading in readings],
+        "Meter": [str(reading["meterid"]) for reading in readings],
+        "Actual (kWh)": [reading["actual"] for reading in readings],
+        "Predicted (kWh)": [reading["predicted"] for reading in readings],
+        "Lower (kWh)": [reading["lower"] for reading in readings],
+        "Upper (kWh)": [reading["upper"] for reading in readings],
+        "Severity": [format_severity(reading["severity"]) for reading in readings],
+        "Event": [reading["event_title"] for reading in readings],
+        "Event Severity": [(reading["event_severity"] or "").title() for reading in readings],
+    })
+    number = st.column_config.NumberColumn(format="%.2f")
+    selected = st.dataframe(
+        table,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key=f"flag_table_{start:%Y%m%d%H}_{interval}",
+        column_config={
+            "Time (UTC)": st.column_config.DatetimeColumn(format="MMM D, YYYY HH:mm"),
+            "Actual (kWh)": number,
+            "Predicted (kWh)": number,
+            "Lower (kWh)": number,
+            "Upper (kWh)": number,
+        },
+    )
+    st.caption(
+        "A reading is flagged when it is below Lower or above Upper. Severity is how far outside, in "
+        "multiples of that side's range; \"Zero spread\" means training saw no variation there, so any "
+        "difference is flagged."
+    )
+
+    rows = selected.selection.rows
+    if not rows:
+        st.caption("Select a row to open its event in the Anomaly Log.")
+    elif st.button(f"Open event: {readings[rows[0]]['event_title']}"):
+        st.session_state.selected_event_id = readings[rows[0]]["event_id"]
+        st.switch_page("views/anomaly_log.py")
 
 
 def fetch_events(start, end):

@@ -63,6 +63,7 @@ def client(tmp_path_factory):
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, [list(row) for row in EVENTS])
     conn.execute("INSERT INTO group_thresholds VALUES ('2025-09-01', ?, 9, 0, 0, 10, 3.0, 0, 1, 1)", [STADIUM_POWER])
+    conn.execute("INSERT INTO group_thresholds VALUES ('2026-03-01', ?, 9, 0, 0, 10, 3.0, 0, 100, 100)", [STADIUM_POWER])
     conn.close()
 
     models_dir = folder / "models"
