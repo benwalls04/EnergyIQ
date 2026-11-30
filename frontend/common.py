@@ -22,6 +22,7 @@ WIDGET_DEFAULTS = {
     "overview_utility": "All Utilities",
     "overview_meter": "All Meters",
     "overview_aggregation": "Average (Hourly)",
+    "overview_exclude_outliers": False,
     "overview_exclude_flagged": False,
     "overview_show_predictions": True,
     "events_building": "All Buildings",
@@ -108,68 +109,3 @@ def flag_table(readings, key):
     )
     rows = selected.selection.rows
     return readings[rows[0]] if rows else None
-
-
-def format_short(value):
-    if value >= 1_000_000:
-        return f"{value/1_000_000:.1f}M"
-    elif value >= 1_000:
-        return f"{value/1_000:.1f}k"
-    else:
-        return f"{value:.0f}"
-
-
-def display_event_table(events, allow_zoom=True):
-    if not events:
-        return
-
-    st.subheader("Alerts in Current View")
-
-    header_cols = st.columns([2, 2, 4, 1, 1])
-
-    header_cols[0].markdown("**Start Time (UTC)**")
-    header_cols[1].markdown("**Alert**")
-    header_cols[2].markdown("**Details**")
-    header_cols[3].markdown("**Meter**")
-
-    if allow_zoom:
-        header_cols[4].markdown("**Zoom**")
-
-    for event in sorted(events, key=lambda event: event["start_time"]):
-
-        event_date = pd.Timestamp(event["start_time"])
-
-        cols = st.columns([2, 2, 4, 1, 1])
-
-        cols[0].write(f"{event_date:%b} {event_date.day}, {event_date:%Y %H:%M}")
-        cols[1].write(event["title"])
-        cols[2].write(event["description"])
-        cols[3].write(", ".join(str(meterid) for meterid in event["meterids"]))
-
-        if allow_zoom:
-
-            with cols[4]:
-
-                if st.button("🔍", key=f"zoom_{event['id']}"):
-
-                    st.session_state.last_zoomed_view = {
-                        "selected_year": str(event_date.year),
-                        "selected_month_label": event_date.strftime("%b %Y"),
-                        "selected_day": str(event_date.day),
-                    }
-
-                    st.session_state.nav_target_year = str(event_date.year)
-                    st.session_state.nav_target_month = event_date.strftime("%b %Y")
-                    st.session_state.nav_target_day = str(event_date.day)
-                    st.session_state.scroll_to_top = True
-
-                    st.rerun()
-
-
-def display_kpis(summary):
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-
-    kpi1.metric("Total Usage (kWh)", f"{summary['total'] or 0:,.0f}")
-    kpi2.metric("Average Hourly Usage (kWh)", f"{summary['mean'] or 0:,.2f}")
-    kpi3.metric("Peak Hour (kWh)", f"{summary['max'] or 0:,.2f}")
-    kpi4.metric("Hours", f"{summary['n_hours']:,}")
