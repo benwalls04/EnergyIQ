@@ -1,6 +1,6 @@
 # Campus EnergyIQ
 
-Flags unusual hourly energy use for three campus buildings (Ohio Stadium, Thompson Memorial Library, Scott House). The system replays two years of historical meter data in time order, never using data from the future, and marks readings that fall outside what's normal for that meter at that time.
+Flags unusual energy use for three campus buildings (Ohio Stadium, Thompson Memorial Library, Scott House). The system replays three years of historical meter data (Sep 2023 – Sep 2026) in time order, never using data from the future, and marks readings that fall outside what's normal for that meter at that time.
 
 ## The approach
 
@@ -124,28 +124,30 @@ Gotchas:
 - **Step 4 can't be undone.** To get the original candidates back, rerun `python -m scripts.build_db --replay`.
 - **Rerunning is safe.** It reloads the same events, but they get new `id`s, so don't hard-code event ids anywhere.
 
-## Running the API in Docker
+## Running in Docker
 
-The image holds only `backend/requirements.txt` and `energyiq/` (the API, `ml/` and the replay models). The database isn't in the image, so build it on your machine first (`build_db --replay`, then `generate_emails --resume`). It's mounted in when the container runs. From `backend/`:
+`compose.yaml` at the repo root starts the API and the dashboard together. The database isn't in either image, so build it on your machine first (`build_db --replay`, then `generate_emails --resume`). It's mounted into the API container. From the repo root:
 
 ```bash
-docker build -t energyiq-backend .
-docker run --rm -p 8000:8000 -v "${PWD}/../data/db:/app/data/db" energyiq-backend
+docker compose up --build
 ```
 
-Then open http://127.0.0.1:8000/docs.
+Then open the dashboard at http://localhost:8501, or the API docs at http://127.0.0.1:8000/docs. Stop both with `Ctrl+C`, or `docker compose down` if you started them with `-d`.
 
-- **The container locks the database** just like a local `uvicorn` does. Stop it before rebuilding or attaching the DB in VS Code.
-- **`duckdb` and `scikit-learn` are pinned** in `requirements.txt`. A different DuckDB version can upgrade the database file so other versions can't open it, and the committed models only load reliably with the scikit-learn version they were saved with. Change the pins only on purpose, and everyone has to reinstall when you do.
+- **The backend image** holds only `backend/requirements.txt` and `energyiq/` (the API, `ml/` and the replay models).
+- **The frontend image** holds `frontend/`. It reaches the API at `http://backend:8000` inside the compose network.
+- **The API container locks the database** just like a local `uvicorn` does. Stop it before rebuilding or attaching the DB in VS Code. Restart the dashboard after a rebuild too, since it caches API responses.
+- **`duckdb` and `scikit-learn` are pinned** in `backend/requirements.txt`. A different DuckDB version can upgrade the database file so other versions can't open it, and the committed models only load reliably with the scikit-learn version they were saved with. Change the pins only on purpose, and everyone has to reinstall when you do.
+- **Every package in `frontend/requirements.txt` is pinned** to the versions the dashboard was tested with. The pages use recent Streamlit features and pandas 3 behaviour.
 
 ## Dashboard
 
-The dashboard gets all of its data from the API, so build the database and load the events first, then start the API (`uvicorn energyiq.api.main:app`, or the Docker image) and leave it running. In a second terminal:
+The dashboard gets all of its data from the API, so build the database and load the events first, then start the API (`uvicorn energyiq.api.main:app`) and leave it running. In a second terminal:
 
 ```bash
 streamlit run ../frontend/dashboard.py
 ```
-This will launch the app in your default browser at `http://localhost:8501`
+This will launch the app in your default browser at `http://localhost:8501`. To run both in Docker instead, see "Running in Docker".
 
 Notes:
 
@@ -154,7 +156,8 @@ Notes:
 - API responses are cached until Streamlit restarts. After rebuilding the database, restart the dashboard too, or use **Clear cache** in its menu.
 - Every time and period is UTC, including where years, months and days start.
 - **Exclude Flagged Readings** leaves flagged readings out of the chart and summary figures. Use it when a few meters' glitch readings (around a billion kWh) swamp a combined view. Alerts are still listed.
-- It shows only the replay period, from 2025-09-01 on. Earlier data is the starting training history and is never displayed.
+- **Exclude Extreme Outliers** drops the top 0.1% of building-hours in the selected year (or all years).
+- The Overview shows every year from 2023. Before 2025-09-01 (the starting training history) there are no predictions or alerts, only actual usage.
 
 ## Tests
 
@@ -190,7 +193,7 @@ GROUP BY ALL ORDER BY ALL;
 -- the most extreme candidates
 SELECT * FROM meter_readings WHERE is_anomalous ORDER BY abs(severity) DESC LIMIT 20;
 
--- the bounds a reading was judged against (the dashboard can draw these as a band)
+-- the bounds a reading was judged against
 SELECT * FROM group_thresholds
 WHERE train_end = '2025-09-01' AND meterid = <id>
 ORDER BY month, is_weekend, hour_bucket;
@@ -243,17 +246,19 @@ backend/
 ├── scripts/
 │   ├── build_db.py         # builds the database (plain or --replay)
 │   └── generate_emails.py  # groups candidates into events with Claude, loads them into the database
-├── Dockerfile              # API image (see "Running the API in Docker")
+├── Dockerfile              # API image (see "Running in Docker")
 └── requirements.txt
+compose.yaml                # starts the API and the dashboard (see "Running in Docker")
 frontend/
 ├── dashboard.py            # entry point: page setup and navigation between the four pages
-├── common.py               # colours, summary figures, alert table and zoom navigation shared by the pages
+├── common.py               # colours, widget defaults and helpers shared by the pages
 ├── api_client.py           # calls the API and caches responses (base URL from ENERGYIQ_API_URL, default http://127.0.0.1:8000)
 ├── views/
 │   ├── overview.py         # building overview: usage, predictions and alerts from the API
-│   ├── anomaly_log.py      # placeholder
-│   ├── model_performance.py  # placeholder
-│   └── replay.py           # placeholder
+│   ├── anomaly_log.py      # events and flagged readings, filterable and paged
+│   ├── model_performance.py  # MAE/RMSE/R² per replay model, utility and building
+│   └── replay.py           # press-play replay of actual vs. predicted
+├── Dockerfile              # dashboard image (see "Running in Docker")
 └── requirements.txt
 data/
 ├── raw/                    # source CSVs: one folder per 6-month segment + weather_data/
@@ -264,7 +269,7 @@ data/
 ## Not done yet
 
 - Simulated alert emails (the events table has the text; nothing sends it yet).
-- Dashboard.
+- Replay page: clicking a flagged reading doesn't pause playback or show its event yet.
 - `sweep.py` still targets the old training setup.
 
 ## Adding a dependency

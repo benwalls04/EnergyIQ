@@ -1,0 +1,4 @@
+**/__pycache__/
+*.stackdump
+Dockerfile
+.dockerignore
