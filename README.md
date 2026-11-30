@@ -1,6 +1,6 @@
 # Campus EnergyIQ
 
-Flags unusual hourly energy use for three campus buildings (Ohio Stadium, Thompson Memorial Library, Scott House). The system replays two years of historical meter data in time order, never using data from the future, and marks readings that fall outside what's normal for that meter at that time.
+Flags unusual energy use for three campus buildings (Ohio Stadium, Thompson Memorial Library, Scott House). The system replays three years of historical meter data (Sep 2023 – Sep 2026) in time order, never using data from the future, and marks readings that fall outside what's normal for that meter at that time.
 
 ## The approach
 
@@ -12,20 +12,24 @@ The pipeline has three steps, and all three are built.
 
 ### How the bounds are calculated
 
-For each group, using only readings from before the training cutoff:
+The bounds are on the model's **residuals** (`residual = actual - predicted`), not on the raw readings. For each group, using only the training residuals from before the training cutoff:
 
 ```
-median       = median reading
-lower_spread = median distance below the median   (readings below it only)
-upper_spread = median distance above the median   (readings above it only)
+median       = median residual
+lower_spread = median distance below the median   (residuals below it only)
+upper_spread = median distance above the median   (residuals above it only)
 
-lower_bound  = max(0, median - k * lower_spread)
-upper_bound  = median + k * upper_spread
+lower_bound  = k * lower_spread
+upper_bound  = k * upper_spread
 ```
+
+A reading is flagged when `residual - median > upper_bound` or `residual - median < -lower_bound`.
 
 - `k` is `ANOMALY_K` in `config.py`.
 - The two sides are measured separately because energy spikes are usually bigger than drops. A single symmetric width would hide drops.
-- A flagged reading also gets a **severity**: `(reading - median) / (distance from the median to the bound it crossed)`.
+- `group_thresholds.lower_bound` / `upper_bound` store these k-scaled spreads, not absolute reading values.
+- A flagged reading also gets a **severity**: `(residual - median) / (the bound on the side it crossed)`.
+- A bound of 0 (a group whose residuals never moved to that side) gives a severity of ±inf. The API returns these as `null`.
   - Above **+1** is a spike, below **−1** is a drop. +3 means three times as far out as the bound.
 - A group that never appeared in the training data has no bounds, so its readings are never flagged.
 
@@ -45,6 +49,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1      # Windows PowerShell (every new terminal)
 source .venv/bin/activate         # macOS/Linux
 pip install -r requirements.txt
+pip install -r ../frontend/requirements.txt   # for the dashboard
 ```
 
 If PowerShell says scripts are disabled, run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once. In VS Code, pick `backend/.venv` with **Python: Select Interpreter**.
@@ -96,12 +101,12 @@ To browse the database, install the **DuckDB** VS Code extension, then run **Duc
 
 ## Loading the LLM events
 
-`scripts/generate_emails.py` sends each building's flagged readings to Claude in headless mode (`claude -p`), one utility and one calendar month at a time. Claude groups them into events, and the results are saved to a JSON log in `scripts/logs/`. Making the log needs Claude Code installed and signed in, so only one person runs that part. The finished log is committed, and everyone else loads it into their own database.
+`scripts/generate_emails.py` sends each building's flagged readings to Claude in headless mode (`claude -p`), one utility and one calendar month at a time. Claude groups them into events, and the results are saved to a JSON log in `data/logs/`. Making the log needs Claude Code installed and signed in, so only one person runs that part. The finished log is committed, and everyone else loads it into their own database.
 
 After a `--replay` build, run:
 
 ```bash
-python -m scripts.generate_emails --resume scripts/logs/emails.json
+python -m scripts.generate_emails --resume ../data/logs/emails.json
 ```
 
 Every batch is already in the log, so this makes no Claude calls. It goes straight to the database step, which:
@@ -119,19 +124,48 @@ Gotchas:
 - **Step 4 can't be undone.** To get the original candidates back, rerun `python -m scripts.build_db --replay`.
 - **Rerunning is safe.** It reloads the same events, but they get new `id`s, so don't hard-code event ids anywhere.
 
-## Dashboard
+## Running in Docker
 
-Once everything has been created and the events are cleaned up, you can run the dashboard with:
+`compose.yaml` at the repo root starts the API and the dashboard together. The database isn't in either image, so build it on your machine first (`build_db --replay`, then `generate_emails --resume`). It's mounted into the API container. From the repo root:
 
 ```bash
-streamlit run scripts/Dashboard.py
+docker compose up --build
 ```
-This will launch the app in your default browser at `http://localhost:8501`
+
+Then open the dashboard at http://localhost:8501, or the API docs at http://127.0.0.1:8000/docs. Stop both with `Ctrl+C`, or `docker compose down` if you started them with `-d`.
+
+- **The backend image** holds only `backend/requirements.txt` and `energyiq/` (the API, `ml/` and the replay models).
+- **The frontend image** holds `frontend/`. It reaches the API at `http://backend:8000` inside the compose network.
+- **The API container locks the database** just like a local `uvicorn` does. Stop it before rebuilding or attaching the DB in VS Code. Restart the dashboard after a rebuild too, since it caches API responses.
+- **`duckdb` and `scikit-learn` are pinned** in `backend/requirements.txt`. A different DuckDB version can upgrade the database file so other versions can't open it, and the committed models only load reliably with the scikit-learn version they were saved with. Change the pins only on purpose, and everyone has to reinstall when you do.
+- **Every package in `frontend/requirements.txt` is pinned** to the versions the dashboard was tested with. The pages use recent Streamlit features and pandas 3 behaviour.
+
+## Dashboard
+
+The dashboard gets all of its data from the API, so build the database and load the events first, then start the API (`uvicorn energyiq.api.main:app`) and leave it running. In a second terminal:
+
+```bash
+streamlit run ../frontend/dashboard.py
+```
+This will launch the app in your default browser at `http://localhost:8501`. To run both in Docker instead, see "Running in Docker".
 
 Notes:
 
-- This currently pulls the usage data from `raw`.
-- It will stop working if moved from `scripts`.
+- It calls the API at `http://127.0.0.1:8000`. To use another address, set `ENERGYIQ_API_URL` before starting it (PowerShell: `$env:ENERGYIQ_API_URL = "http://host:port"`).
+- If the API isn't running, the page says so instead of showing a chart.
+- API responses are cached until Streamlit restarts. After rebuilding the database, restart the dashboard too, or use **Clear cache** in its menu.
+- Every time and period is UTC, including where years, months and days start.
+- **Exclude Flagged Readings** leaves flagged readings out of the chart and summary figures. Use it when a few meters' glitch readings (around a billion kWh) swamp a combined view. Alerts are still listed.
+- **Exclude Extreme Outliers** drops the top 0.1% of building-hours in the selected year (or all years).
+- The Overview shows every year from 2023. Before 2025-09-01 (the starting training history) there are no predictions or alerts, only actual usage.
+
+## Tests
+
+The tests call the API against a small database they build in a temp folder, so they don't need your real database. From `backend/`:
+
+```bash
+python -m pytest
+```
 
 ## Database tables
 
@@ -159,7 +193,7 @@ GROUP BY ALL ORDER BY ALL;
 -- the most extreme candidates
 SELECT * FROM meter_readings WHERE is_anomalous ORDER BY abs(severity) DESC LIMIT 20;
 
--- the bounds a reading was judged against (the dashboard can draw these as a band)
+-- the bounds a reading was judged against
 SELECT * FROM group_thresholds
 WHERE train_end = '2025-09-01' AND meterid = <id>
 ORDER BY month, is_weekend, hour_bucket;
@@ -200,6 +234,7 @@ backend/
 │   ├── config.py           # settings (see table above)
 │   ├── models.py           # database tables
 │   ├── ingest.py           # CSV loading, database writes
+│   ├── api/                # FastAPI service (see api/README.md)
 │   └── ml/
 │       ├── preprocess.py   # DB rows -> features, groups, training-data cleaning
 │       ├── train.py        # experiment training (train) and replay training (train_replay)
@@ -207,24 +242,38 @@ backend/
 │       ├── evaluation.py   # metrics and the -v breakdown
 │       ├── sweep.py        # W&B hyperparameter sweeps (out of date, being reworked)
 │       └── models/replay/  # models saved by --replay
+├── tests/                  # API tests (pytest) against a small temp database
 ├── scripts/
 │   ├── build_db.py         # builds the database (plain or --replay)
-│   ├── Dashboard.py        # launches the dashboard and aggregates data based on selected view
-│   ├── generate_emails.py  # groups candidates into events with Claude, loads them into the database
-│   └── logs/               # event logs from generate_emails (the committed one is loaded with --resume)
+│   └── generate_emails.py  # groups candidates into events with Claude, loads them into the database
+├── Dockerfile              # API image (see "Running in Docker")
+└── requirements.txt
+compose.yaml                # starts the API and the dashboard (see "Running in Docker")
+frontend/
+├── dashboard.py            # entry point: page setup and navigation between the four pages
+├── common.py               # colours, widget defaults and helpers shared by the pages
+├── api_client.py           # calls the API and caches responses (base URL from ENERGYIQ_API_URL, default http://127.0.0.1:8000)
+├── views/
+│   ├── overview.py         # building overview: usage, predictions and alerts from the API
+│   ├── anomaly_log.py      # events and flagged readings, filterable and paged
+│   ├── model_performance.py  # MAE/RMSE/R² per replay model, utility and building
+│   └── replay.py           # press-play replay of actual vs. predicted
+├── Dockerfile              # dashboard image (see "Running in Docker")
 └── requirements.txt
 data/
 ├── raw/                    # source CSVs: one folder per 6-month segment + weather_data/
-└── db/                     # energyiq.duckdb (not committed)
+├── db/                     # energyiq.duckdb (not committed)
+└── logs/                   # event logs from generate_emails (the committed one is loaded with --resume)
 ```
 
 ## Not done yet
 
 - Simulated alert emails (the events table has the text; nothing sends it yet).
+- Replay page: clicking a flagged reading doesn't pause playback or show its event yet.
 - `sweep.py` still targets the old training setup.
 
 ## Adding a dependency
 
 1. `pip install <package>` with the venv active.
-2. Add it to `backend/requirements.txt` and commit.
+2. Add it to `backend/requirements.txt` (or `frontend/requirements.txt` if only the dashboard uses it) and commit.
 3. Teammates run `pip install -r requirements.txt` after pulling.

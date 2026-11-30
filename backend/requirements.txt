@@ -1,14 +1,12 @@
-duckdb>=1.1
+duckdb==1.5.5
 duckdb-engine>=0.13
 fastapi
 httpx
 ipykernel
-matplotlib
 numpy
 pandas
 pytest
-scikit-learn
-streamlit
+scikit-learn==1.9.1
 sqlalchemy>=2.0
 uvicorn
 wandb

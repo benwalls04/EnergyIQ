@@ -269,9 +269,8 @@ if __name__ == "__main__":
         done = json.loads(out_path.read_text(encoding="utf-8"))
         print(f"resuming {out_path}: {len(done)} batches already done")
     else:
-        log_dir = pathlib.Path(__file__).parent / "logs"
-        log_dir.mkdir(exist_ok=True)
-        out_path = log_dir / f"emails_{datetime.now():%Y%m%d_%H%M%S}.json"
+        config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = config.LOGS_DIR / f"emails_{datetime.now():%Y%m%d_%H%M%S}.json"
         done = {}
 
     for (simscode, utility, window_start), group in candidates.groupby(["simscode", "utility", "window"]):

@@ -10,10 +10,14 @@ Utility = Annotated[
     BeforeValidator(lambda v: v.upper() if isinstance(v, str) else v),
 ]
 Interval = Literal["15min", "hour", "day", "month"]
+SeriesInterval = Literal["year", "month", "day", "hour"]
+Agg = Literal["sum", "mean", "max", "min"]
 WeatherInterval = Literal["hour", "day", "month"]
 AnomalyStatus = Literal["open", "investigating", "resolved", "false_alarm"]
 Direction = Literal["spike", "drop"]
 AnomalySort = Literal["severity", "time"]
+EventSeverity = Literal["low", "medium", "high"]
+EventSort = Literal["time_asc", "time_desc"]
 
 
 class Health(BaseModel):
@@ -71,6 +75,68 @@ class Predictions(BaseModel):
     sitename: str
     interval: Interval
     points: list[PredictionPoint]
+
+
+class SeriesSummary(BaseModel):
+    total: float | None
+    mean: float | None
+    max: float | None
+    n_hours: int
+
+
+class UsagePoint(BaseModel):
+    time: datetime
+    value: float
+    n_hours: int = Field(description="Hours in the period that have readings")
+    n_flagged: int = Field(description="Flagged readings in the period")
+
+
+class Usage(BaseModel):
+    interval: SeriesInterval
+    agg: Agg
+    points: list[UsagePoint]
+    summary: SeriesSummary
+
+
+class ComparisonPoint(BaseModel):
+    time: datetime
+    actual: float | None = Field(description="Over the hours that have a prediction only")
+    predicted: float | None
+    coverage: float = Field(description="Share of the period's hours with readings that have a prediction")
+    covered_from: datetime | None = Field(description="First hour in the period that has a prediction")
+    n_hours: int = Field(description="Hours in the period that have readings")
+    n_flagged: int = Field(description="Flagged readings in the period")
+    lower: float | None = Field(None, description="Only when one meter is selected: the lower flagging bound")
+    upper: float | None = Field(None, description="Only when one meter is selected: the upper flagging bound")
+
+
+class Comparison(BaseModel):
+    interval: SeriesInterval
+    agg: Agg
+    points: list[ComparisonPoint]
+    summary: SeriesSummary = Field(description="Actual usage over the hours that have a prediction")
+
+
+class Event(BaseModel):
+    id: int
+    title: str
+    description: str
+    likely_causes: str
+    severity: str
+    severity_reason: str
+    building_id: int
+    sitename: str
+    utility: str
+    start_time: datetime
+    end_time: datetime
+    meterids: list[int] = Field(description="Meters with readings linked to the event")
+
+
+class EventPage(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[Event]
 
 
 class Anomaly(BaseModel):
@@ -183,3 +249,41 @@ class ModelPerformance(BaseModel):
 class PerformanceReport(BaseModel):
     trim_pct: float = Field(description="Largest share of residuals dropped before mae, rmse and r2")
     models: list[ModelPerformance]
+
+
+class ReplayReading(BaseModel):
+    time: datetime
+    meterid: int
+    actual: float
+    predicted: float | None
+    is_anomalous: bool
+
+
+class ReplayDay(BaseModel):
+    start: datetime
+    end: datetime
+    next_start: datetime | None = Field(description="Null on the last day with readings")
+    readings: list[ReplayReading]
+
+
+class FlaggedReading(BaseModel):
+    meterid: int
+    building_id: int
+    sitename: str
+    utility: str
+    time: datetime
+    actual: float
+    predicted: float | None
+    lower: float | None = Field(description="Below this the reading is flagged")
+    upper: float | None = Field(description="Above this the reading is flagged")
+    severity: float | None = Field(description="Null when the bound equals the median (zero spread)")
+    event_id: int | None
+    event_title: str | None
+    event_severity: str | None
+
+
+class FlaggedReadingPage(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[FlaggedReading]

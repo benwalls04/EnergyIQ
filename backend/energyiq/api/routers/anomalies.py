@@ -3,9 +3,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.db import fetch_dicts, write_lock
-from api.deps import DB, to_naive_utc
-from api.schemas import (
+from energyiq.api.db import fetch_dicts, write_lock
+from energyiq.api.deps import DB, to_naive_utc
+from energyiq.api.schemas import (
     Anomaly,
     AnomalyPage,
     AnomalySort,

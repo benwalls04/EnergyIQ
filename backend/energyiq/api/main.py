@@ -1,4 +1,4 @@
-"""The EnergyIQ REST API. Run from backend/ with: uvicorn api.main:app --reload
+"""The EnergyIQ REST API. Run from backend/ with: uvicorn energyiq.api.main:app --reload
     http://127.0.0.1:8000/docs"""
 import os
 from contextlib import asynccontextmanager
@@ -7,11 +7,11 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.db import connect
-from api.deps import DB
-from api.predictions import ModelStore
-from api.routers import anomalies, buildings, models, weather
-from api.schemas import Health
+from energyiq.api.db import connect
+from energyiq.api.deps import DB
+from energyiq.api.predictions import ModelStore
+from energyiq.api.routers import anomalies, buildings, events, models, replay, usage, weather
+from energyiq.api.schemas import Health
 from energyiq import config
 
 DEFAULT_CORS_ORIGINS = "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
@@ -43,7 +43,7 @@ def create_app(db_path: Path | None = None, models_dir: Path | None = None) -> F
         allow_methods=["GET", "PATCH"],
         allow_headers=["Content-Type"],
     )
-    for module in (buildings, anomalies, weather, models):
+    for module in (buildings, usage, events, anomalies, weather, models, replay):
         app.include_router(module.router)
 
     @app.get("/health", response_model=Health, tags=["health"])

@@ -2,9 +2,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from api.db import fetch_dicts
-from api.deps import DB, TimeRange, check_range_size, required_range
-from api.schemas import Weather, WeatherInterval
+from energyiq.api.db import fetch_dicts
+from energyiq.api.deps import DB, TimeRange, check_range_size, required_range
+from energyiq.api.schemas import Weather, WeatherInterval
 
 router = APIRouter(prefix="/api/weather", tags=["weather"])
 

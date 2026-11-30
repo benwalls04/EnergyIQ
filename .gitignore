@@ -29,3 +29,7 @@ skills-lock.json
 wandb/
 bash.exe.stackdump
 docs/
+
+.claude/
+.agents/
+.playwright-mcp/

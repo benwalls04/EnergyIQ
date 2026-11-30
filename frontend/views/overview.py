@@ -1,71 +1,35 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import duckdb
-import os
-import re
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 from matplotlib.lines import Line2D
 from pathlib import Path
 
+import api_client
+from common import (
+    ACTUAL_COLOR,
+    BACKGROUND_COLOR,
+    CHART_AREA_COLOR,
+    EVENT_MARKER_COLOR,
+    PREDICTION_COLOR,
+    WIDGET_DEFAULTS,
+    keep_valid,
+)
+
 # DATA PROCESSING FLOW
 # --------------------
-# CSV Input
+# Hourly usage & predictions per building from the API
 # ↓
-# Validate required columns
+# Events from the API
 # ↓
-# Pull predictions & events from DB
+# Filter by building, utility and meter (in the API)
 # ↓
-# Clean and convert data types
-# ↓
-# Filter by utility type
-# ↓
-# Combine duplicate timestamps
+# Filter by year
 # ↓
 # Aggregate by Month / Day / Hour
 # ↓
 # Display charts and summary tables
-
-st.set_page_config(page_title="Energy Usage Dashboard", layout="wide")
-
-# ----------------------------------------------------
-# Session-state variables for Previous Zoom button
-# ----------------------------------------------------
-
-if "nav_target_year" not in st.session_state:
-    st.session_state.nav_target_year = None
-
-if "selected_year" not in st.session_state:
-    st.session_state.selected_year = "All Years"
-
-if "nav_target_month" not in st.session_state:
-    st.session_state.nav_target_month = None
-
-if "selected_month_label" not in st.session_state:
-    st.session_state.selected_month_label = "Monthly Summary"
-
-if "nav_target_day" not in st.session_state:
-    st.session_state.nav_target_day = None
-
-if "selected_day" not in st.session_state:
-    st.session_state.selected_day = "Daily Summary"
-
-if "last_zoomed_view" not in st.session_state:
-    st.session_state.last_zoomed_view = None
-    
-if "scroll_to_top" not in st.session_state:
-    st.session_state.scroll_to_top = False
-
-# ----------------------------------------------------
-# FORMATTING
-# ----------------------------------------------------
-
-EVENT_MARKER_COLOR = "#FFD700"
-ACTUAL_COLOR = "#BA0C2F"
-PREDICTION_COLOR = "#A7B1B7"
-BACKGROUND_COLOR = "#BFC6CB"
-CHART_AREA_COLOR = "#F7F7F7"
 
 # ----------------------------------------------------
 # UTILITY FUNCTIONS
@@ -76,13 +40,14 @@ def trigger_scroll():
 
 
 def reset_all_filters():
-    st.session_state.selected_building = "All Buildings"
+    st.session_state.overview_building = "All Buildings"
     st.session_state.selected_year = "All Years"
-    st.session_state.selected_utility = "All Utilities"
-    st.session_state.selected_meter_label = "All Meters"
-    st.session_state.aggregation_label = "Average (Hourly)"
-    st.session_state.exclude_outliers = True
-    st.session_state.show_predictions = False
+    st.session_state.overview_utility = "All Utilities"
+    st.session_state.overview_meter = "All Meters"
+    st.session_state.overview_aggregation = "Average (Hourly)"
+    st.session_state.overview_exclude_outliers = True
+    st.session_state.overview_exclude_flagged = WIDGET_DEFAULTS["overview_exclude_flagged"]
+    st.session_state.overview_show_predictions = False
     st.session_state.selected_month_label = "Monthly Summary"
     st.session_state.selected_day = "Daily Summary"
     st.session_state.nav_target_year = None
@@ -283,110 +248,101 @@ date_col = "readingtime"
 pred_col = "Predicted_Usage"
 
 # ----------------------------------------------------
-# LOAD AND CACHE DATA
+# LOAD DATA FROM THE API
 # ----------------------------------------------------
 
+MAX_HOURLY_RANGE = pd.Timedelta(days=732)
 
-@st.cache_data
-def load_data(data_folder):
 
-    csv_files = list(data_folder.rglob("*.csv"))
+def load_building_hours(building, utility, meter_id, exclude_flagged):
+    meters = [
+        meter
+        for meter in building["meters"]
+        if utility in (None, meter["utility"]) and meter_id in (None, meter["meterid"])
+    ]
 
-    if not csv_files:
-        return None, 0
+    if not meters:
+        return None
 
-    dataframes = []
+    start = min(pd.Timestamp(meter["first_reading"]) for meter in meters).floor("h")
+    end = max(pd.Timestamp(meter["last_reading"]) for meter in meters).floor("h") + pd.Timedelta(hours=1)
 
-    required_columns = ["sitename", date_col, "readingvalue", "utility"]
+    usage_points = []
+    predicted_points = []
 
-    for csv_file in csv_files:
+    chunk_start = start
 
-        temp_df = pd.read_csv(csv_file)
+    while chunk_start < end:
+        chunk_end = min(chunk_start + MAX_HOURLY_RANGE, end)
+        params = {
+            "building_id": building["id"],
+            "utility": utility,
+            "meter_id": meter_id,
+            "exclude_flagged": exclude_flagged,
+            "start": chunk_start.isoformat(),
+            "end": chunk_end.isoformat(),
+            "interval": "hour",
+            "agg": "sum",
+        }
+        usage_points += api_client.get("/api/consumption", **params)["points"]
+        predicted_points += api_client.get("/api/predictions", **params)["points"]
+        chunk_start = chunk_end
 
-        missing = [c for c in required_columns if c not in temp_df.columns]
+    usage = pd.DataFrame(usage_points, columns=["time", "value"])
+    predicted = pd.DataFrame(predicted_points, columns=["time", "predicted"])
 
-        if missing:
-            continue
+    building_df = usage.merge(predicted, on="time", how="left").rename(
+        columns={"time": date_col, "value": usage_col, "predicted": pred_col}
+    )
 
-        dataframes.append(temp_df)
-
-    df = pd.concat(dataframes, ignore_index=True)
-
-    df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
-
-    df["readingvalue"] = pd.to_numeric(df["readingvalue"], errors="coerce")
-
-    df = df.dropna(subset=[date_col])
+    building_df[date_col] = pd.to_datetime(building_df[date_col])
+    building_df[[usage_col, pred_col]] = building_df[[usage_col, pred_col]].astype(float)
 
     # Treat negative readings as zero
-    df["readingvalue"] = df["readingvalue"].fillna(0).clip(lower=0)
+    building_df[usage_col] = building_df[usage_col].fillna(0).clip(lower=0)
 
-    return df, len(csv_files)
+    building_df.insert(0, "sitename", building["sitename"])
+
+    return building_df
 
 
-@st.cache_data
-def load_db_data(db_path):
-    
-    con = duckdb.connect(db_path)
+def load_data(selected_buildings, utility, meter_id, exclude_flagged):
+    dataframes = [
+        load_building_hours(building, utility, meter_id, exclude_flagged)
+        for building in selected_buildings
+    ]
+    dataframes = [frame for frame in dataframes if frame is not None]
 
-    predicted_df = con.execute("""
-        SELECT DISTINCT
-            meterid,
-            readingtime,
-            predictedvalue
-        FROM meter_readings
-        WHERE predictedvalue IS NOT NULL
-    """).fetch_df()
+    if not dataframes:
+        return pd.DataFrame(columns=["sitename", date_col, usage_col, pred_col])
 
-    predicted_df["readingtime"] = pd.to_datetime(predicted_df["readingtime"])
+    return pd.concat(dataframes, ignore_index=True)
 
-    events_df = con.execute("""
-        SELECT
-            title,
-            description,
-            start_time
-        FROM events
-        WHERE start_time IS NOT NULL
-    """).fetch_df()
 
+def load_events(building_id, utility, meter_id):
+    events = []
+
+    while True:
+        page = api_client.get(
+            "/api/events",
+            building_id=building_id,
+            utility=utility,
+            meter_id=meter_id,
+            limit=500,
+            offset=len(events),
+        )
+        events += page["items"]
+
+        if len(events) >= page["total"]:
+            break
+
+    events_df = pd.DataFrame(events, columns=["title", "description", "start_time", "meterids"])
     events_df["start_time"] = pd.to_datetime(events_df["start_time"], errors="coerce")
 
-    con.close()
-
-    return predicted_df, events_df
+    return events_df
 
 
-project_folder = Path(__file__).resolve().parents[2]
-data_folder = project_folder / "data/raw"
-
-df, file_count = load_data(data_folder)
-
-if df is None:
-    st.error("No CSV files found in Data directory")
-    st.stop()
-
-# ------------------------------------------------
-# PULL PREDICTIONS AND ALERTS FROM DB
-# ------------------------------------------------
-
-predicted_df, events_df = load_db_data(project_folder / "data/db/energyiq.duckdb")
-
-df["meterid"] = df["meterid"].astype(str)
-predicted_df["meterid"] = predicted_df["meterid"].astype(str)
-
-df[date_col] = pd.to_datetime(df[date_col])
-
-df = df.merge(predicted_df, on=["meterid", date_col], how="left")
-
-events_df["meterids"] = (
-    events_df["description"].fillna("").apply(lambda x: re.findall(r"\b\d{6}\b", x))
-)
-
-event_meter_df = events_df.explode("meterids").rename(columns={"meterids": "meterid"})
-
-event_meter_df["meterid"] = pd.to_numeric(event_meter_df["meterid"], errors="coerce")
-
-event_meter_df["event_date"] = event_meter_df["start_time"].dt.normalize()
+buildings = api_client.get("/api/buildings")
 
 # ------------------------------------------------
 # SIDEBAR FILTERS
@@ -395,22 +351,39 @@ event_meter_df["event_date"] = event_meter_df["start_time"].dt.normalize()
 st.sidebar.button(
     "🔄 Reset Filters",
     on_click=reset_all_filters,
-    use_container_width=True,
+    width="stretch",
     help="Resets all filters and navigation views back to their defaults",
 )
 
 st.sidebar.header("Filters")
 site_name = "Multiple Buildings"
 
-building_options = ["All Buildings"] + sorted(df["sitename"].dropna().unique().tolist())
+building_options = ["All Buildings"] + sorted(building["sitename"] for building in buildings)
+keep_valid("overview_building", building_options)
 selected_building = st.sidebar.selectbox(
-    "Building", building_options, key="selected_building"
+    "Building", building_options, key="overview_building"
 )
 
-if selected_building != "All Buildings":
-    df = df[df["sitename"] == selected_building]
+selected_buildings = [
+    building
+    for building in buildings
+    if selected_building in ("All Buildings", building["sitename"])
+]
 
-years = sorted(df[date_col].dt.year.dropna().unique().tolist())
+building_id = None if selected_building == "All Buildings" else selected_buildings[0]["id"]
+
+meters = [meter for building in selected_buildings for meter in building["meters"]]
+
+years = sorted(
+    {
+        year
+        for meter in meters
+        for year in range(
+            pd.Timestamp(meter["first_reading"]).year,
+            pd.Timestamp(meter["last_reading"]).year + 1,
+        )
+    }
+)
 year_options = ["All Years"] + [str(y) for y in years]
 
 if st.session_state.nav_target_year is not None:
@@ -426,43 +399,37 @@ selected_year = st.sidebar.selectbox(
 )
 
 if selected_year != "All Years":
-    df = df[df[date_col].dt.year == int(selected_year)]
+    meters = [
+        meter
+        for meter in meters
+        if pd.Timestamp(meter["first_reading"]).year <= int(selected_year)
+        <= pd.Timestamp(meter["last_reading"]).year
+    ]
 
-utility_options = ["All Utilities"] + sorted(df["utility"].dropna().unique().tolist())
+utility_options = ["All Utilities"] + sorted({meter["utility"] for meter in meters})
+keep_valid("overview_utility", utility_options)
 selected_utility = st.sidebar.selectbox(
-    "Utility Type", utility_options, key="selected_utility"
+    "Utility Type", utility_options, key="overview_utility"
 )
 
-if selected_utility != "All Utilities":
-    df = df[df["utility"] == selected_utility]
+utility = None if selected_utility == "All Utilities" else selected_utility
 
-meter_lookup = df.groupby("meterid", as_index=False).agg(utility=("utility", "first"))
+if utility is not None:
+    meters = [meter for meter in meters if meter["utility"] == utility]
+
 meter_options = {"All Meters": None}
 
-for _, row in meter_lookup.iterrows():
-    label = f"{row['utility']} - {row['meterid']}"
-    meter_options[label] = str(row["meterid"])
+for meter in sorted(meters, key=lambda meter: meter["meterid"]):
+    label = f"{meter['utility']} - {meter['meterid']}"
+    meter_options[label] = meter["meterid"]
 
-if (
-    "selected_meter_label" in st.session_state
-    and st.session_state.selected_meter_label not in meter_options
-):
-    st.session_state.selected_meter_label = "All Meters"
+keep_valid("overview_meter", list(meter_options))
 
 selected_label = st.sidebar.selectbox(
-    "Meter", list(meter_options.keys()), key="selected_meter_label"
+    "Meter", list(meter_options.keys()), key="overview_meter"
 )
 
 selected_meter = meter_options[selected_label]
-
-if selected_meter is not None:
-    df = df[df["meterid"].astype(str) == selected_meter]
-
-visible_meterids = set(df["meterid"].astype(str).unique())
-
-meter_events = event_meter_df[
-    event_meter_df["meterid"].astype(str).isin(visible_meterids)
-]
 
 # Map user-friendly names for sidebar
 
@@ -474,24 +441,47 @@ aggregation_options = {
 }
 
 aggregation_label = st.sidebar.selectbox(
-    "Aggregation", list(aggregation_options.keys()), key="aggregation_label"
+    "Aggregation", list(aggregation_options.keys()), key="overview_aggregation"
 )
 
 agg_function = aggregation_options[aggregation_label]
 
 exclude_outliers = st.sidebar.checkbox(
     "Exclude Extreme Outliers",
-    key="exclude_outliers",
+    key="overview_exclude_outliers",
     help="Removes unusually large readings that may be caused by bad meter data",
+    on_change=trigger_scroll,
+)
+
+exclude_flagged = st.sidebar.checkbox(
+    "Exclude Flagged Readings",
+    key="overview_exclude_flagged",
+    help="Leaves flagged readings out of the chart and summary figures. Some meters report glitches "
+    "around a billion kWh that swamp combined totals. Alerts are still listed.",
     on_change=trigger_scroll,
 )
 
 show_predictions = st.sidebar.checkbox(
     "Display Prediction Overlay",
-    key="show_predictions",
+    key="overview_show_predictions",
     help="Display predicted usage values alongside actual readings",
     on_change=trigger_scroll,
 )
+
+df = load_data(selected_buildings, utility, selected_meter, exclude_flagged)
+
+if selected_year != "All Years":
+    df = df[df[date_col].dt.year == int(selected_year)]
+
+events_df = load_events(building_id, utility, selected_meter)
+
+meter_events = (
+    events_df.explode("meterids")
+    .rename(columns={"meterids": "meterid"})
+    .fillna({"meterid": ""})
+)
+
+meter_events["event_date"] = meter_events["start_time"].dt.normalize()
 
 # Add logo, title, and building
 
@@ -500,7 +490,7 @@ display_column = f"{aggregation_label} Usage (kWh)"
 header_col1, header_col2 = st.columns([1, 5])
 
 with header_col1:
-    st.image(project_folder / "Logo.png", width=120)
+    st.image(Path(__file__).resolve().parents[1] / "assets" / "Logo.png", width=120)
     st.markdown(
         '<div id="building-subheader-anchor" style="scroll-margin-top: 3.5rem;"></div>',
         unsafe_allow_html=True,
@@ -509,18 +499,6 @@ with header_col1:
 
 with header_col2:
     st.title("Energy Usage Dashboard")
-
-# Combine duplicate timestamps and group by hour
-
-group_fields = [date_col]
-
-df["Hour"] = pd.to_datetime(df[date_col]).dt.floor("h")
-
-df = df.groupby(["sitename", "Hour"], as_index=False).agg(
-    Total_Usage=("readingvalue", "sum"), Predicted_Usage=("predictedvalue", "sum")
-)
-
-df = df.rename(columns={"Hour": date_col})
 
 outlier_count = 0
 

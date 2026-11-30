@@ -3,10 +3,10 @@ from typing import Annotated
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from api.db import fetch_dicts
-from api.deps import DB, TimeRange, check_range_size, get_building, reading_filters, required_range
-from api.predictions import READING_COLUMNS
-from api.schemas import Building, Consumption, Interval, Predictions, Utility
+from energyiq.api.db import fetch_dicts
+from energyiq.api.deps import DB, TimeRange, check_range_size, get_building, reading_filters, required_range
+from energyiq.api.predictions import READING_COLUMNS
+from energyiq.api.schemas import Building, Consumption, Interval, Predictions, Utility
 
 router = APIRouter(prefix="/api/buildings", tags=["buildings"])
 

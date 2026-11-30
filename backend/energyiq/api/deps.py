@@ -5,8 +5,8 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query
 
-from api.db import get_db
-from api.schemas import Interval, Utility
+from energyiq.api.db import get_db
+from energyiq.api.schemas import Interval, Utility
 
 DB = Annotated[object, Depends(get_db)]
 
