@@ -6,14 +6,6 @@ from energyiq.ml.preprocess import preprocess_window
 import pandas as pd
 from energyiq.ml.train import train_replay, save_replay_model, predict
 from energyiq.ml.thresholds import flag_anomalies
-import argparse
-
-def build_full() -> None:
-    energy_df = load_meter_readings_df(DATA_DIR)
-    weather_df = load_weather_df(DATA_DIR)
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    build_database(DB_PATH, energy_df, weather_df)
-    print(f"Wrote {DB_PATH}")
 
 def train_and_store(train_end):
     """Trains on everything before train_end, saves the model and writes its thresholds to the DB."""
@@ -64,14 +56,4 @@ def build_with_replays() -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Build the DuckDB database")
-    parser.add_argument(
-        "--replay",
-        action="store_true",
-        help="Build the database one segment at a time, flagging anomalies and retraining between segments"
-    )
-    args = parser.parse_args()
-    if args.replay:
-        build_with_replays()
-    else:
-        build_full()
+    build_with_replays()

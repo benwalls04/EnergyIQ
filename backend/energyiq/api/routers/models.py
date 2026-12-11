@@ -32,5 +32,5 @@ def read_performance(request: Request, db: DB):
     """
     store = request.app.state.models
     if not store.bundles:
-        raise HTTPException(503, "No replay models found. Run `python -m scripts.build_db --replay`.")
+        raise HTTPException(503, "No replay models found. Run `python -m scripts.build_db`.")
     return {"trim_pct": TRIM_PCT, "models": store.performance(db)}

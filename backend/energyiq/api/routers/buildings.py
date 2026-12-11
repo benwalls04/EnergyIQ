@@ -86,7 +86,7 @@ def read_predictions(
     check_range_size(time_range, interval)
     store = request.app.state.models
     if not store.bundles:
-        raise HTTPException(503, "No replay models found. Run `python -m scripts.build_db --replay`.")
+        raise HTTPException(503, "No replay models found. Run `python -m scripts.build_db`.")
 
     time_range = TimeRange(max(time_range.start, store.first_prediction_time.to_pydatetime()), time_range.end)
     points = []

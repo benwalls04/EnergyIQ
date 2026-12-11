@@ -1,11 +1,24 @@
 @echo off
-cd backend || exit /b 1
+cd /d "%~dp0backend" || goto :fail
 
-pip install -r ../frontend/requirements.txt || exit /b 1
-python -m scripts.build_db --replay || exit /b 1
-python -m scripts.generate_emails --resume ../data/logs/emails.json || exit /b 1
+if not exist .venv\Scripts\python.exe (
+    echo Creating the virtual environment...
+    python -m venv .venv || goto :fail
+)
+call .venv\Scripts\activate.bat || goto :fail
 
-cd ..
+python -m pip install -r requirements.txt || goto :fail
+python -m pip install -r ..\frontend\requirements.txt || goto :fail
+python -m scripts.build_db || goto :fail
+python -m scripts.generate_emails --resume ..\data\logs\emails.json || goto :fail
+
 echo(
 echo Setup complete!
 pause
+exit /b 0
+
+:fail
+echo(
+echo Setup failed. See the error above.
+pause
+exit /b 1

@@ -7,7 +7,7 @@ from pathlib import Path
 import duckdb
 from fastapi import Request
 
-REBUILD_HINT = "Stop the API and run `python -m scripts.build_db --replay` from backend/."
+REBUILD_HINT = "Stop the API and run `python -m scripts.build_db` from backend/."
 
 CREATE_REVIEWS = """
     CREATE TABLE IF NOT EXISTS anomaly_reviews (
